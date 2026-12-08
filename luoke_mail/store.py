@@ -11,6 +11,7 @@ import sqlite3
 import sys
 import threading
 import time
+import unicodedata
 
 from .config import CONFIG_DIR
 
@@ -94,13 +95,69 @@ CREATE TABLE IF NOT EXISTS agent_plans (
 
 MESSAGE_FIELDS = ("uid", "from_name", "from_addr", "from_domain", "reply_to", "list_id", "unsub_http",
                   "unsub_mailto", "unsub_one_click", "bulk", "subject", "date", "body", "group_key", "auth", "images")
-RULE_KINDS = {"sender": "发件人", "domain": "域名", "list": "邮件列表"}
+RULE_KINDS = {"sender": "发件人", "domain": "域名", "list": "邮件列表", "subject": "主题包含", "from": "发件人包含"}
+# matched as a part of the subject / of the From line as it reads (name and address), in any case -- not the whole of it
+PART_KINDS = ("subject", "from")
+# a part catches far more than a whole address, so it must say something: 3 letters or digits at least, a Chinese
+# (Japanese, Korean) character counting 2 -- one character alone is in too many words (票: 发票 车票 机票 股票)
+PART_MIN = 3
 SUGGESTION_FIELDS = ("action", "priority", "category", "summary", "reason", "due_date", "start_date", "event_json", "reply_points_json",
                      "suspicious", "suggested_by", "model", "seconds", "analyzed_at")
 
 
 def now() -> str:
     return time.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _weight(text: str) -> int:
+    return sum(2 if unicodedata.east_asian_width(c) in ("W", "F") else 1 for c in text if c.isalnum())
+
+
+def _plain(text: str | None) -> str:
+    """A subject or From line, and a part of one, as they are compared: compatibility forms folded (full-width ａ is
+    a), invisible and control characters dropped, runs of spaces made one, lower case."""
+    text = unicodedata.normalize("NFKC", text or "")
+    text = "".join(c for c in text if c.isspace() or unicodedata.category(c) not in ("Cc", "Cf"))
+    return " ".join(text.split()).lower()
+
+
+def rule_value(kind: str, value: str | None) -> str:
+    """A rule's value as kept and matched: lower case; a part of a subject or a From line as _plain makes it (a From
+    part without quotes too: the From line has none). Raises ValueError for an unknown kind, or a part too short."""
+    if kind not in RULE_KINDS:
+        raise ValueError("未知的规则类型")
+    value = (value or "").strip().lower()
+    if kind in PART_KINDS:
+        value = _plain(value.replace('"', " ") if kind == "from" else value)
+        if _weight(value) < PART_MIN:
+            raise ValueError(f"「{RULE_KINDS[kind]}」的内容太短：至少要有 3 个字母或数字，或 2 个汉字，免得命中太多邮件。")
+    return value
+
+
+def from_line(mail: dict) -> str:
+    """The From line as a reader sees it, as _plain makes it and without quotes: 「name <address>」, or the address
+    alone."""
+    name = _plain((mail.get("from_name") or "").replace('"', " "))
+    addr = _plain(mail.get("from_addr"))
+    return f"{name} <{addr}>" if name and addr else name or addr
+
+
+def rule_matches(kind: str, value: str, mail: dict) -> bool:
+    """Does a rule (its kind and kept value) catch this message -- an item of the store, or headers read from the
+    mailbox? sender / list: the whole address / List-Id; domain: it or a subdomain of it; subject / from: a part of
+    the subject / of the From line, in any case."""
+    if kind == "sender":
+        return (mail.get("from_addr") or "").lower() == value
+    if kind == "domain":
+        domain = (mail.get("from_domain") or "").lower()
+        return bool(domain) and (domain == value or domain.endswith("." + value))
+    if kind == "list":
+        list_id = (mail.get("list_id") or "").lower()
+        return bool(list_id) and list_id == value
+    if kind in PART_KINDS and value:
+        text = _plain(mail.get("subject")) if kind == "subject" else from_line(mail)
+        return value in text
+    return False
 
 
 class Store:
@@ -577,8 +634,15 @@ class Store:
         """Waiting for the model: the range's mail (a sync), or the unread mail from before it (idle work)."""
         with self.lock:
             rows = self.db.execute("SELECT * FROM items WHERE account=? AND state='pending' AND action IS NULL "
-                                   "AND older=? ORDER BY date DESC", (account, int(older))).fetchall()
-        return [self._item(r) for r in rows]
+                                   "AND older=? ORDER BY error IS NOT NULL, date DESC", (account, int(older))).fetchall()
+        return [self._item(r) for r in rows]                # failed before: last, so one the model keeps failing on holds up none
+
+    def retry_failed(self, account: str, error: str) -> None:
+        """Unread mail from before the range that failed with `error` (the engine, not the mail): sorted again."""
+        with self.lock:
+            self.db.execute("UPDATE items SET error=NULL WHERE account=? AND older=1 AND action IS NULL AND error=?",
+                            (account, error))
+            self.db.commit()
 
     def group_precedent(self, account: str, group_key: str, exclude: list[int]) -> dict | None:
         """Latest model/rule judgement for this group from an earlier sync (for consistency)."""
@@ -671,9 +735,7 @@ class Store:
     # ---- rules (per account: rules made on the demo inbox never touch the real mailbox) ---------
     def add_rule(self, account: str, kind: str, value: str, action: str, label: str | None = None) -> int:
         """Add a rule, or change the action of an existing one (its Gmail export is then out of date)."""
-        if kind not in RULE_KINDS:
-            raise ValueError("未知的规则类型")
-        value = value.strip().lower()
+        value = rule_value(kind, value)
         with self.lock:
             self.db.execute("""INSERT INTO rules (account, kind, value, action, label, created_at) VALUES (?, ?, ?, ?, ?, ?)
                                ON CONFLICT(account, kind, value) DO UPDATE SET action=excluded.action, label=excluded.label,
@@ -742,13 +804,8 @@ class Store:
             self.db.commit()
 
     def match_rule(self, item: dict) -> dict | None:
-        addr = (item.get("from_addr") or "").lower()
-        domain = (item.get("from_domain") or "").lower()
-        list_id = (item.get("list_id") or "").lower()
         for r in self.rules(item["account"]):
-            v = r["value"]
-            if (r["kind"] == "sender" and addr == v) or (r["kind"] == "list" and list_id and list_id == v) or \
-               (r["kind"] == "domain" and domain and (domain == v or domain.endswith("." + v))):
+            if rule_matches(r["kind"], r["value"], item):
                 with self.lock:
                     self.db.execute("UPDATE rules SET hits=hits+1 WHERE id=?", (r["id"],))
                     self.db.commit()

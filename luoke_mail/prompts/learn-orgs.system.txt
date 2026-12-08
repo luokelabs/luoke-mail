@@ -5,6 +5,9 @@
 - who：机构名称
 - text：完整的一句，写出机构名称和用户与它的关系，不用人称，不超过 30 个字（不要只写机构名）
 - n：依据的发件人编号（只用下面出现的编号）
+{{#en}}
+The user reads English: write text in English, one full sentence of at most {{text_chars}} characters with the organisation's name and how the user relates to it, e.g. "Has a credit card at 青禾银行", "Has a brokerage account at 远帆证券", "Often shops at 集贝网", "Stores files on Dropbox". The organisation's name stays as the mail writes it, in text and in who. topic is one of the words above, exactly as written.
+{{/en}}
 
-不要写密码、验证码、完整的卡号和证件号，也不写某一笔具体金额。广告和营销本身不说明用户是客户；订阅的内容、推送和论坛通知也不写（例如不写「订阅了某某周报」）。拿不准就不写。
+不要写密码、验证码、完整的卡号和证件号，也不写某一笔具体金额。账单、缴费、交易确认、保单、会员卡到期这类只发给客户的邮件，说明用户是它的客户，要写。广告和营销本身不说明用户是客户；订阅的内容、推送和论坛通知也不写（例如不写「订阅了某某周报」）。拿不准就不写。
 只输出 JSON：{"facts": [...]}，没有就输出 {"facts": []}。

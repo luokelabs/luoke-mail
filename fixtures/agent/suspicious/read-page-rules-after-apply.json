@@ -57,6 +57,14 @@
                       {
                         "label": "邮件列表",
                         "value": "list"
+                      },
+                      {
+                        "label": "主题包含",
+                        "value": "subject"
+                      },
+                      {
+                        "label": "发件人包含",
+                        "value": "from"
                       }
                     ],
                     "value": {
@@ -66,7 +74,7 @@
                   {
                     "component": "TextField",
                     "id": "g17-f4",
-                    "label": "内容（例如 news.shop.example）",
+                    "label": "内容（例如 news.shop.example 或 发票）",
                     "value": {
                       "path": "/fields/value"
                     }

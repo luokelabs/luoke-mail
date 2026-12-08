@@ -28,7 +28,7 @@ import urllib.parse
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import __version__, agent, background, config, desktop, engines, gmailfilters, hub, learn, memory, pipeline, problems, providers, samples, subscriptions, threads, triage
+from . import __version__, agent, background, config, desktop, engines, gmailfilters, hub, learn, memory, pipeline, problems, providers, samples, subscriptions, threads, triage, uilang
 from .actions import DEMO, OPS, ActionError, Actions
 from .agent import Agent
 from .curator import Curator
@@ -38,7 +38,7 @@ from .review import Review
 from .credstore import SecretUnavailable, default_store
 from .desktop import Desktop, DesktopError
 from .mailbox import KeychainLocked, LoginRefused, MailError, Mailbox, find_unsubscribe, group_key, real_mid, same_mid
-from .store import RULE_KINDS, Store
+from .store import RULE_KINDS, Store, rule_matches, rule_value
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 CONTENT_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
@@ -78,6 +78,7 @@ class App:
         config.private_dir()
         self.secrets = secret_store or default_store()
         self.cfg = config.load()
+        uilang.set_profile(self.cfg["profile"].get("language"))
         # the app (螺壳邮件助手.app) comes with 螺壳主控 and only uses it: no model to pick (luoke-core V1 §8, owner
         # 2026-10-15); run from source, the model service can still be chosen directly (development, the lab)
         self.hub_only = desktop.packaged() if hub_only is None else hub_only
@@ -199,6 +200,11 @@ class App:
         except SecretUnavailable as ex:          # the Mac locked: not "no key" -- the work waits and goes on later
             raise KeychainLocked(str(ex)) from None
 
+    @staticmethod
+    def ui_lang() -> str:
+        """What the user reads ("en" / "zh"): LUOKE_LANG, else the config's profile.language (uilang)."""
+        return uilang.current()
+
     def has_model(self) -> bool:
         """A way to a model is set up: 螺壳主控, or a model service and a model the user picked."""
         e = self.cfg["engine"]
@@ -294,6 +300,7 @@ class App:
             "synced": {"demo": self.store.has_items(DEMO), **{a["key"]: a["synced"] for a in accounts}},
             "ops": OPS, "rule_kinds": RULE_KINDS, "actions": triage.ACTIONS, "rule_actions": triage.RULE_ACTIONS,
             "categories": triage.CATEGORIES, "gmail_filter_actions": gmailfilters.FILTER_LABELS,
+            "gmail_word_kinds": list(gmailfilters.WORD_KINDS), "gmail_word_note": gmailfilters.WORD_NOTE,
             "auto": self.auto_view(), "memory": self.curator.counts(), "hub_only": self.hub_only, "hub_model": self.hub_model(),
             "notify": self.notify_view(),            # whether macOS shows the app's notifications (None: can't tell)
             "power": {"level": self.cfg["power"]["level"], "factor": engines.POWER.get(self.cfg["power"]["level"], 0.0)},
@@ -572,7 +579,7 @@ class App:
             except MailError as ex:
                 warning = f"无法读取收件箱，已改用示例邮件测试。{ex}"
         r = triage.analyze(mail, self.link("user-waiting"), memory.about(self.mem if source == "inbox" else self.demo_mem),
-                           self.cfg["profile"]["language"], today, me)
+                           self.ui_lang(), today, me)
         return {"ok": True, "result": r, "source": source, "warning": warning,
                 "mail": {k: mail.get(k) for k in ("subject", "from_name", "from_addr", "date", "body")}}
 
@@ -707,7 +714,7 @@ class App:
         def fn(item, rule):
             if item.get("auth") == "pass":        # the code may weigh the pass; only for a sender seen before
                 item = {**item, "sender_seen": self.store.sender_seen(acct, triage.seen_as(item.get("from_addr")), item.get("message_id"))}
-            return triage.analyze(item, link, about, p["language"], today, me, rule,
+            return triage.analyze(item, link, about, self.ui_lang(), today, me, rule,
                                   digest_source=subscriptions.sender_key(item) in sources)
 
         def progress(label, done, total):
@@ -760,6 +767,7 @@ class App:
             gone = self.store.mark_missing(acct, present)
             self._handled_elsewhere(acct, mb, gone, present)
             self._queue_older(acct, present, set(recent))
+            self.store.retry_failed(acct, hub.ENGINE_FAILED)          # once a sync, as the range's own failures
             back = self._reopen_present(acct, mb, present)
             old = mb.count_before(f["days"])
             self._gmail_ids(acct, mb, present)
@@ -2121,7 +2129,8 @@ class App:
     def _add_rule(self, acct: str, kind: str, value: str, action: str) -> tuple[int, list[dict], dict | None]:
         """Add (or change) a rule of this inbox and re-apply rules to its pending mail.
         Returns (rule id, snapshot of changed suggestions, the rule it replaced if any)."""
-        prev = next((r for r in self.store.rules(acct) if r["kind"] == kind and r["value"] == value.strip().lower()), None)
+        kept = rule_value(kind, value)                       # also refuses a part of a subject / From line too short
+        prev = next((r for r in self.store.rules(acct) if r["kind"] == kind and r["value"] == kept), None)
         rid = self.store.add_rule(acct, kind, value, action, triage.RULE_ACTIONS[action])
         return rid, self.apply_rules(acct), prev
 
@@ -2132,6 +2141,8 @@ class App:
     def _gmail_note(self, rule: dict) -> str:
         """Deleting a rule here leaves the Gmail filter made from it; say so."""
         return "。已导入 Gmail 的过滤器仍然有效，如需停用请在 Gmail 中删除" if rule.get("exported_at") else ""
+
+    REMEMBER = {"sender": "from_addr", "domain": "from_domain", "list": "list_id"}     # 以后都这样: kind -> field
 
     def override(self, body: dict) -> dict:
         acct = self.account(body.get("source"))
@@ -2150,9 +2161,8 @@ class App:
         undo = [{"kind": "restore_suggestions", "items": snap}]
         rule, msg = None, f"已改为「{triage.ACTIONS[action]}」"
         kind = body.get("remember")
-        if kind in RULE_KINDS:
-            first = items[0]
-            value = {"sender": first.get("from_addr"), "domain": first.get("from_domain"), "list": first.get("list_id")}[kind]
+        if kind in self.REMEMBER:                    # a rule from this message: its sender, domain or list (never a part)
+            value = items[0].get(self.REMEMBER[kind])
             if not value:
                 raise ValueError("无法根据这封邮件创建规则。")
             rid, more, prev = self._add_rule(acct, kind, value, action)
@@ -2285,18 +2295,16 @@ class App:
     def _filter_preview(self, acct: str, rule: dict, headers: list[dict], job: dict) -> dict:
         def hit(kind: str, value: str):
             value = (value or "").lower()
-            if kind == "list":
-                return lambda h: (h.get("list_id") or "").lower() == value
-            if kind == "domain":
-                return lambda h: (h.get("from_domain") or "") == value or (h.get("from_domain") or "").endswith("." + value)
-            return lambda h: (h.get("from_addr") or "").lower() == value
+            return lambda h: rule_matches(kind, value, h)
         own = [h for h in headers if hit(rule["kind"], rule["value"])(h)]
         ways = [(rule["kind"], rule["value"])]
+        # wider ways only for a sender, domain or list: the domain or list of a subject / From-line part says something
+        # else, not more of the same (the page would offer it as the one to pick)
         domains = sorted({h.get("from_domain") for h in own if h.get("from_domain")})
         lists = sorted({h.get("list_id") for h in own if h.get("list_id")})
-        if rule["kind"] != "domain" and len(domains) == 1:
+        if rule["kind"] in ("sender", "list") and len(domains) == 1:
             ways.append(("domain", domains[0]))
-        if rule["kind"] != "list" and len(lists) == 1:
+        if rule["kind"] in ("sender", "domain") and len(lists) == 1:
             ways.append(("list", lists[0]))
         caught = {w: [h for h in headers if hit(*w)(h)] for w in ways}
         # one look at the subjects of everything any way would catch (newest first, a sample when there are many)
@@ -2325,8 +2333,9 @@ class App:
             out.append({"kind": kind, "value": value, "count": len(hs), "judged": sum(1 for h in hs if id(h) in judged),
                         "risky": len(bad), "examples": [h.get("subject") or "（无主题）" for h in bad[:3]],
                         "label": RULE_KINDS[kind]})
+        advice = self._filter_advice(out) + (gmailfilters.WORD_NOTE if rule["kind"] in gmailfilters.WORD_KINDS else "")
         return {"rule": {k: rule[k] for k in ("id", "kind", "value", "action")}, "ways": out, "checked": bool(judged),
-                "advice": self._filter_advice(out)}
+                "advice": advice}
 
     @staticmethod
     def _filter_advice(ways: list[dict]) -> str:
@@ -2364,6 +2373,7 @@ class App:
         self.store.log(acct, "export", [], True, msg)
         return {"ok": True, "filename": gmailfilters.filename(at), "xml": xml, "count": len(ok),
                 "skipped": [{"text": gmailfilters.describe(x["rule"]), "reason": x["reason"]} for x in skipped],
+                "note": gmailfilters.WORD_NOTE if any(r["kind"] in gmailfilters.WORD_KINDS for r in ok) else None,
                 "message": msg, "settings_url": None if acct == DEMO else providers.gmail_url(self.address(acct), "settings/filters")}
 
     # ---- subscription health -----------------------------------------------------------------

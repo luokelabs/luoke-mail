@@ -206,12 +206,14 @@
                           "action": {
                             "event": {
                               "context": {
-                                "args": {
-                                  "id": "3"
+                                "choices": {
+                                  "m3": [
+                                    "keep"
+                                  ]
                                 },
-                                "page": "inbox"
+                                "plan_id": "due-000000000001"
                               },
-                              "name": "agent.open_page"
+                              "name": "mail_apply_plan"
                             }
                           },
                           "child": "b15-row",
@@ -221,12 +223,12 @@
                         {
                           "component": "Icon",
                           "id": "b15-icon",
-                          "name": "inbox"
+                          "name": "circle-minus"
                         },
                         {
                           "component": "Text",
                           "id": "b15-text",
-                          "text": "在邮件助手中查看"
+                          "text": "暂不处理"
                         },
                         {
                           "children": [
@@ -237,9 +239,44 @@
                           "id": "b15-row"
                         },
                         {
+                          "action": {
+                            "event": {
+                              "context": {
+                                "args": {
+                                  "id": "3"
+                                },
+                                "page": "inbox"
+                              },
+                              "name": "agent.open_page"
+                            }
+                          },
+                          "child": "b16-row",
+                          "component": "Button",
+                          "id": "b16"
+                        },
+                        {
+                          "component": "Icon",
+                          "id": "b16-icon",
+                          "name": "inbox"
+                        },
+                        {
+                          "component": "Text",
+                          "id": "b16-text",
+                          "text": "在邮件助手中查看"
+                        },
+                        {
+                          "children": [
+                            "b16-icon",
+                            "b16-text"
+                          ],
+                          "component": "Row",
+                          "id": "b16-row"
+                        },
+                        {
                           "children": [
                             "b14",
-                            "b15"
+                            "b15",
+                            "b16"
                           ],
                           "component": "Row",
                           "id": "r13"

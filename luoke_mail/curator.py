@@ -13,7 +13,7 @@ import os
 import re
 import time
 
-from . import desktop, digest, editor, engines, memory, problems, providers, samples, triage
+from . import desktop, digest, editor, engines, memory, problems, providers, samples, triage, uilang
 from .mailbox import MailError, real_mid
 from .subscriptions import sender_key
 
@@ -450,7 +450,7 @@ class Curator:
                         self.store.digest_read(acct, row["message_id"], None, None, "邮件已不在邮箱中。")
                         continue
                     try:
-                        items = digest.extract(digest.read(raw), taste, liked, disliked, today, link)
+                        items = digest.extract(digest.read(raw), taste, liked, disliked, today, link, uilang.current())
                     except engines.Busy:
                         return {"read": read}            # the hub has more urgent work: come back later
                     except engines.EngineError as ex:

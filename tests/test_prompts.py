@@ -25,13 +25,24 @@ class SnapshotTests(unittest.TestCase):
     def test_every_request_is_what_it_was(self):
         with open(prompt_cases.SNAPSHOT, encoding="utf-8") as f:
             snap = json.load(f)
-        self.assertEqual(sorted(snap), sorted(prompt_cases.TASKS))
-        for task in prompt_cases.TASKS:
-            with self.subTest(task=task):
-                calls = prompt_cases.record(task)
-                self.assertEqual({"requests": len(calls), "sha256": prompt_cases.digest_of(calls)}, snap[task],
-                                 f"{task} 的请求变了：有意改提示词就三档重评，再用 tests/prompt_cases.py --update 更新；"
+        self.assertEqual(sorted(snap), sorted(prompt_cases.KEYS))
+        for key in prompt_cases.KEYS:
+            with self.subTest(task=key):
+                calls = prompt_cases.record(key)
+                self.assertEqual({"requests": len(calls), "sha256": prompt_cases.digest_of(calls)}, snap[key],
+                                 f"{key} 的请求变了：有意改提示词就三档重评，再用 tests/prompt_cases.py --update 更新；"
                                  "--dump 能写出全部请求来比对")
+
+    def test_chinese_is_chinese_however_it_is_said(self):
+        """LUOKE_LANG=zh, or a value that is not en, is the same Chinese request as no LUOKE_LANG at all: word for
+        word what it was before English existed (the snapshot of `task`)."""
+        with open(prompt_cases.SNAPSHOT, encoding="utf-8") as f:
+            snap = json.load(f)
+        for task in prompt_cases.TASKS:
+            for value in ("zh", "fr", "zh-Hans"):
+                with self.subTest(task=task, value=value):
+                    calls = prompt_cases.record(task, value)
+                    self.assertEqual({"requests": len(calls), "sha256": prompt_cases.digest_of(calls)}, snap[task])
 
 
 def render(text: str, pieces: dict | None = None, **values) -> str:
@@ -134,14 +145,16 @@ class EnumTests(unittest.TestCase):
 
     def test_a_prompt_names_only_what_the_schema_has(self):
         """A word of the answer's form in a prompt's own sentences (「不要选 promotion」) is a value or a field of
-        its schema: renaming one in the schema leaves no stale name behind."""
+        its schema: renaming one in the schema leaves no stale name behind. The English note ({{#en}}…{{/en}}) is
+        English prose: its words are not looked at here."""
         for task in MOVED:
             p = prompts.load(task)
             known = set(p.props) | {"true", "false", "null"}
             for spec in p.props.values():
                 known |= {str(v) for v in spec.get("enum") or []} | {str(k) for k, _ in spec.get("x-describe") or []}
             with open(os.path.join(prompts.DIR, task + ".system.txt"), encoding="utf-8") as f:
-                text = re.sub(r"\S+@\S+", "", re.sub(r"\{\{[^}]*\}\}", "", f.read()))     # tags; an example address
+                text = re.sub(r"\{\{#en\}\}.*?\{\{/en\}\}", "", f.read(), flags=re.S)
+                text = re.sub(r"\S+@\S+", "", re.sub(r"\{\{[^}]*\}\}", "", text))     # tags; an example address
             with self.subTest(task=task):
                 self.assertEqual(set(re.findall(r"\b[a-z_]{3,}\b", text)) - known, set())
 

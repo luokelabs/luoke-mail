@@ -15,7 +15,7 @@ import json
 import sys
 import time
 
-from . import config, engines, learn, memory, problems, samples
+from . import config, engines, learn, memory, problems, samples, uilang
 from .mailbox import MailError, parse_message
 from .subscriptions import sender_key
 
@@ -34,11 +34,24 @@ MISS_LIMIT = 3               # tries, each after the usual wait, before a mail o
 EVIDENCE_V = 2
 
 
-def labelled(topic: str, text: str) -> str:
+# the topics' labels in English (the topic itself stays the Chinese word: it is the memory's key)
+TOPIC_EN = {"姓名": "Name", "署名": "Signs as", "职位": "Title", "单位": "Organization", "工作": "Work", "城市": "City",
+            "语言": "Languages", "上级": "Manager", "同事": "Colleague", "下属": "Report", "客户": "Client",
+            "合作方": "Partner", "家人": "Family", "朋友": "Friend", "账户": "Account", "服务": "Service",
+            "会员": "Membership", "学校": "School", "住房": "Home", "出行": "Travel"}
+
+
+def labelled(topic: str, text: str, lang: str | None = None) -> str:
     """A fact that reads on its own, wherever it is shown (the memory page, 螺壳's cards): 「姓名：王小明」, not
-    「王小明」 (the latter was seen on a card, 2026-10-17). Text that already says what it is stays."""
+    「王小明」 (the latter was seen on a card, 2026-10-17); in English "Name: …". Text that already says what it is
+    stays."""
     label = topic.split(":")[0]
-    return text if label == "其他" or "：" in text or ":" in text or label in text else f"{label}：{text}"
+    if label == "其他" or "：" in text or ":" in text or label in text:
+        return text
+    if uilang.resolve(lang) == uilang.EN:
+        word = TOPIC_EN.get(label, label)
+        return text if word.casefold() in text.casefold() else f"{word}: {text}"
+    return f"{label}：{text}"
 
 class Learner:
     def __init__(self, app):

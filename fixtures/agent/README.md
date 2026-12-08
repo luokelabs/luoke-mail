@@ -959,7 +959,7 @@ JSON 按键排序、缩进两格。
       - 10-21 前在 App 重新登记 2027 年奖赏计划
       - 选项：某银行：重新登记奖赏计划（complete/keep，默认 keep）
       - 按钮：「加入日程 · 10-21」→ `mail_open_calendar`
-      - 按钮：「标为完成 {n} 封」→ `mail_apply_plan`、「在邮件助手中查看」→ `agent.open_page`
+      - 按钮：「标为完成 {n} 封」→ `mail_apply_plan`、「暂不处理」→ `mail_apply_plan`、「在邮件助手中查看」→ `agent.open_page`
   - `new-mail/new-mail-000000000002`：`new-mail`、`normal` → 要你决定（decide）
     - 标题：1 封待处理邮件
     - 摘要：王老师：王老师问答辩时间，周五前回。
@@ -1098,7 +1098,7 @@ JSON 按键排序、缩进两格。
 - 收件箱「已归档待处理」（`data/inbox?list=archived`）列着它，行上 `archived: true`：不在收件箱里，归档、加星标这类移动邮件的按钮没有意义，给「完成」（`mail_act` 的 `complete`，只改本机记录、不动邮箱）和加入日程。
 - 打开这封（`data/mail`）：`ways` 是 `["complete", "calendar"]`，`events` 一项 `kind: due`、截止那天。
 - 体检预约：`data/inbox` 的行上 `start: 2026-10-22`、`due: 2026-11-05`、`due_soon: false`，窗口写「10-22 至 11-05」；「邮箱」卡片上这行的标签已经写好「10-22 至 11-05」。开放那天它进 `due`，标签「今天起可办理」。
-- 卡片上选「完成」点主按钮（`count` 数选了「完成」的行，字是「标为完成 {n} 封」，0 行时不画，核心没列 `countLabel` 时写「按所选处理」）：答复带 `done: true`，结果卡的 root 带 `group`（`<邮箱>/complete`）；这件从 outbox 撤下，「已归档待处理」不再列它。
+- 主按钮的 `count` 数选了「完成」的行（字是「标为完成 {n} 封」，0 行时不画，核心没列 `countLabel` 时写「按所选处理」）；旁边一个「暂不处理」一直画着，点了这几封都放一天、卡片撤下（行都选暂不处理时主按钮不画，靠它清掉卡片）。选「完成」点主按钮：答复带 `done: true`，结果卡的 root 带 `group`（`<邮箱>/complete`）；这件从 outbox 撤下，「已归档待处理」不再列它。
 
 **文件**（按请求的先后）
 

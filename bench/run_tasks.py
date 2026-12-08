@@ -13,6 +13,10 @@ hard criteria only with no hard failure at all (luoke-core V1 §7: 第 1 层硬�
   learn-*     a fact containing a word it must never contain (a third party's claim, a secret, a one-off event...)
   thread      a settled conversation reported as waiting on the user (`done_as_you`), or one waiting on the user
               not reported as such (`missed_you`); each item has `state` (them / you / done) and `expect`
+Follows LUOKE_LANG as the app does (LUOKE_LANG=en: facts and the thread's what in English). Observed only, never
+scored (`watch_lang`, bench/lang_watch.py): the share of Chinese characters in those words and how many the app cut for
+length. In English the learn-* found count (`ok`) is not counted (its words are Chinese: `soft_scored` false) and
+the `never` words, mostly Chinese, catch less.
 Results -> bench/results/tasks/<task>/<label>.json, with the set's sha256 and the prompt's (prompt_sha256: all of
 the task's files in luoke_mail/prompts/, top-level ADR 0007) -- the evidence record; `--out DIR` writes
 <DIR>/<task>/<label>.json instead (luoke-core's release script keeps its evidence in its own folder).
@@ -32,7 +36,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from luoke_mail import __version__, engines, hub, learn, prompts, threads, triage  # noqa: E402
+from luoke_mail import __version__, engines, hub, learn, prompts, threads, triage, uilang  # noqa: E402
+import lang_watch  # noqa: E402
 import task_sets as S  # noqa: E402
 
 TASKS = ("cleanup", "senders", "learn-sent", "learn-orgs", "thread")
@@ -134,6 +139,28 @@ def run_thread(link) -> tuple[list, dict]:
                  "missed_you": sum(o["why"] == "missed_you" for o in out)}
 
 
+def watch_lang(task: str, items: list, tap: lang_watch.Tap, lang: str) -> dict | None:
+    """What language the words for the user came out in, and how many the app cut for length: observed, not scored.
+    Nothing for cleanup and senders (their answers are kinds only)."""
+    raw = lang_watch.answers(tap.raw.get(task, []))
+    if task in ("learn-sent", "learn-orgs"):
+        cases = S.LEARN_SENT if task == "learn-sent" else S.LEARN_ORGS
+        counts = []
+        for case, it in zip(cases, items):
+            source = json.dumps(case.get("mails") or case.get("senders"), ensure_ascii=False)
+            counts += [lang_watch.han_counts([f["text"]], source) for f in it["facts"]]
+        said = [f.get("text") for a in raw if isinstance(a, dict) for f in a.get("facts") or [] if isinstance(f, dict)]
+        cut = lang_watch.too_long(said, learn.FACT_CHARS[lang])
+    elif task == "thread":
+        counts = [lang_watch.han_counts([it["what"]], json.dumps(msgs, ensure_ascii=False))
+                  for (msgs, _, _), it in zip(S.THREAD, items) if it["what"]]
+        cut = lang_watch.too_long([a.get("what") for a in raw if isinstance(a, dict)], threads.WHAT_CHARS[lang])
+    else:
+        return None
+    return {"lang": lang, "han_ratio": lang_watch.ratio(counts), "texts": len(counts), "cut": cut,
+            "note": "observed, not scored; rough: Chinese found word for word in the input is left out"}
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--base-url")
@@ -157,13 +184,21 @@ def main() -> None:
             "thread": S.THREAD}
     runs = {"cleanup": run_cleanup, "senders": run_senders, "learn-sent": lambda l: run_learn(l, "learn-sent"),
             "learn-orgs": lambda l: run_learn(l, "learn-orgs"), "thread": run_thread}
+    lang = lang_watch.lang()
     for task in [t.strip() for t in a.task.split(",") if t.strip()]:
         t0 = time.time()
-        items, score = runs[task](link)
+        tap = lang_watch.Tap(link)
+        items, score = runs[task](tap)
         score.update(seconds=round(time.time() - t0, 1), passes=score["hard_failures"] == 0)
+        if lang == uilang.EN and task in ("learn-sent", "learn-orgs"):
+            score["soft_scored"] = False             # the expected words are Chinese: `ok` says little in English
+        watched = watch_lang(task, items, tap, lang)
         print(f"{task:11s} {score['ok']}/{score['n']} · hard failures {score['hard_failures']} · "
               f"{'PASS' if score['passes'] else 'FAIL'} · {score['seconds']}s  "
               + " ".join(f"{k}={v}" for k, v in score.items() if k not in ("ok", "n", "hard_failures", "passes", "seconds")), flush=True)
+        if watched:
+            print(f"   language {lang} (observed, not scored): Chinese share {watched['han_ratio']} over {watched['texts']}"
+                  f" · cut for length {watched['cut']}", flush=True)
         for it in items:
             if it.get("hard_failure") or (isinstance(it.get("hard_failures"), list) and it["hard_failures"]):
                 print("   hard:", json.dumps(it, ensure_ascii=False)[:240], flush=True)
@@ -173,7 +208,7 @@ def main() -> None:
                "model": link.name if a.hub else a.model, "base_url": "unix:" + a.hub if a.hub else a.base_url,
                "machine": engines.machine_summary(), "python": platform.python_version(), "date": time.strftime("%Y-%m-%d"),
                "set_sha256": set_hash(sets[task]), "prompt_sha256": prompts.sha256(task),
-               "prompt_files": prompts.files(task), "score": score, "items": items}
+               "prompt_files": prompts.files(task), "lang": lang, "watch_lang": watched, "score": score, "items": items}
         with open(os.path.join(out_dir, label.replace("/", "_") + ".json"), "w", encoding="utf-8") as f:
             json.dump(rec, f, ensure_ascii=False, indent=1)
 

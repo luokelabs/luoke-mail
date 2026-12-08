@@ -13,7 +13,7 @@ import json
 import os
 from typing import Callable, Dict, List, Optional
 
-from . import config, desktop, memory, providers, samples, triage
+from . import config, desktop, gmailfilters, memory, providers, samples, triage
 from .agent_mcp import ToolError
 from .mailbox import MailError, parse_message, real_mid
 from .actions import ActionError
@@ -457,7 +457,8 @@ def job(app, args: dict) -> dict:
     if j["kind"] == "filter_preview" and r:
         result = {"rule": r.get("rule"), "checked": bool(r.get("checked")),
                   "ways": [{**{k: w.get(k) for k in ("kind", "value", "count", "judged", "risky")},
-                            "examples": [memory.mask(s) for s in w.get("examples") or []]} for w in r.get("ways") or []]}
+                            "examples": [memory.mask(s) for s in w.get("examples") or []]} for w in r.get("ways") or []],
+                  "whole_words": (r.get("rule") or {}).get("kind") in gmailfilters.WORD_KINDS}
     return {"id": j["id"], "kind": j["kind"], "account": j.get("account"), "scope": j.get("scope"),
             "status": j["status"], "stage": j.get("stage") or None, "done": j.get("done") or 0, "total": j.get("total") or 0,
             "error": j.get("error"), "error_code": j.get("error_code") if j.get("error") else None,
@@ -1077,7 +1078,7 @@ def gmail_filters(app, args: dict, meta: dict) -> dict:
     """导出到 Gmail: the filters file handed to the window's save dialog (§4 saveFile)."""
     acct = _one(app, args)
     r = _failed(lambda: app.export_gmail_filters({"source": acct, "include_exported": bool(args.get("all"))}))
-    return {"text": r["message"] + "。请在 Gmail 设置中导入。",
+    return {"text": r["message"] + "。请在 Gmail 设置中导入。" + (r.get("note") or ""),
             "file": {"name": r["filename"], "mediaType": "application/xml", "text": r["xml"]}}
 
 

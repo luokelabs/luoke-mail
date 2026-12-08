@@ -3,7 +3,9 @@ compares with tests/prompt_snapshot.json, so moving or tidying the prompt files 
 
 Each case runs the app's own code (as bench/run_tasks.py does) against a link that records each request and answers
 "x": an unusable answer, so the correction asked for after one is recorded too. Twice: with no limits, and with a
-small character limit and batch (and the recipe's switches off), for the cut-down builds.
+small character limit and batch (and the recipe's switches off), for the cut-down builds. Each task once in Chinese
+(LUOKE_LANG not set: `task`) and once in English (LUOKE_LANG=en: `task@en`); the Chinese requests must stay word for word
+what they were before English existed (luoke_mail/uilang.py).
 
   python3 tests/prompt_cases.py --update        # after a deliberate change to a prompt: write the new snapshot
   python3 tests/prompt_cases.py --dump FILE     # every request in full, for a diff
@@ -32,6 +34,8 @@ import run_tasks  # noqa: E402
 SNAPSHOT = os.path.join(HERE, "prompt_snapshot.json")
 TODAY = dt.date(2026, 10, 12)
 TASKS = ("triage", "draft", "senders", "cleanup", "digest-read", "digest-pick", "learn-sent", "learn-orgs", "thread")
+LANGS = ("zh", "en")
+KEYS = tuple(t if lang == "zh" else f"{t}@{lang}" for lang in LANGS for t in TASKS)
 
 
 class Recorder(engines.Link):
@@ -81,8 +85,7 @@ def _sort(link):
     rule = {"kind": "sender", "value": "news@shop.example", "action": "archive"}
     for i, m in enumerate(_mails()):
         try:
-            triage.analyze(m, link, about="" if i % 3 else "关于用户：在示例公司做产品", language="中文" if i % 4 else "English",
-                           today=TODAY, user_address="" if i % 5 == 1 else samples.ME, rule=rule if i % 6 == 2 else None,
+            triage.analyze(m, link, about="" if i % 3 else "关于用户：在示例公司做产品", today=TODAY, user_address="" if i % 5 == 1 else samples.ME, rule=rule if i % 6 == 2 else None,
                            digest_source=i % 7 == 3)
         except engines.EngineError:
             pass
@@ -105,7 +108,7 @@ def _reading(link):
         taste = "" if i % 2 else "用户关注的话题：本地模型、隐私"
         liked = [] if i % 3 else ["端侧推理的新进展"]
         disliked = [] if i % 5 else ["币价行情"]
-        digest.extract(m, taste, liked, disliked, TODAY, link, "中文" if i % 4 else "English")
+        digest.extract(m, taste, liked, disliked, TODAY, link)
 
 
 def _candidates(n: int) -> list[dict]:
@@ -130,13 +133,30 @@ def _eval(task):
 RUNS = {"triage": _sorting, "draft": _drafts, "digest-read": _reading, "digest-pick": _picking}
 
 
-def record(task: str) -> list[dict]:
-    """The requests for one task: with no limits, then with small ones."""
+@contextlib.contextmanager
+def language(value: str | None):
+    """LUOKE_LANG set to `value` (None: not set) while the requests are built."""
+    was = os.environ.pop("LUOKE_LANG", None)
+    if value is not None:
+        os.environ["LUOKE_LANG"] = value
+    try:
+        yield
+    finally:
+        os.environ.pop("LUOKE_LANG", None)
+        if was is not None:
+            os.environ["LUOKE_LANG"] = was
+
+
+def record(task: str, lang: str | None = None) -> list[dict]:
+    """The requests for one task (`task` or `task@en`): with no limits, then with small ones. `lang`: LUOKE_LANG as
+    it is set (None: not set, for `task`; "en" for `task@en`)."""
+    task, _, tag = task.partition("@")
     calls = []
-    for limits in ({}, {"max_chars": 2500, "batch": 3, "sender_verdict": False}):
-        link = Recorder(limits)
-        (RUNS.get(task) or _eval(task))(link)
-        calls += [c for c in link.calls if c["task"] == task]
+    with language(lang if lang is not None else tag or None):
+        for limits in ({}, {"max_chars": 2500, "batch": 3, "sender_verdict": False}):
+            link = Recorder(limits)
+            (RUNS.get(task) or _eval(task))(link)
+            calls += [c for c in link.calls if c["task"] == task]
     return calls
 
 
@@ -149,9 +169,9 @@ def digest_of(calls: list[dict]) -> str:
 
 def snapshot() -> dict:
     out = {}
-    for task in TASKS:
-        calls = record(task)
-        out[task] = {"requests": len(calls), "sha256": digest_of(calls)}
+    for key in KEYS:
+        calls = record(key)
+        out[key] = {"requests": len(calls), "sha256": digest_of(calls)}
     return out
 
 
@@ -163,7 +183,7 @@ if __name__ == "__main__":
     a = ap.parse_args()
     if a.dump:
         with open(a.dump, "w", encoding="utf-8") as f:
-            json.dump({t: record(t) for t in TASKS}, f, ensure_ascii=False, indent=1, sort_keys=True)
+            json.dump({k: record(k) for k in KEYS}, f, ensure_ascii=False, indent=1, sort_keys=True)
     snap = snapshot()
     print(json.dumps(snap, ensure_ascii=False, indent=1))
     if a.update:

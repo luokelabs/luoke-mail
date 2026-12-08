@@ -30,6 +30,7 @@ TASKS_TTL = 60.0                    # seconds a `GET /tasks` answer is used at m
 PATIENCE = 600.0                    # how long a waiting request keeps asking while the hub says busy
 
 NOT_RUNNING = "螺壳没有运行。打开螺壳后重试。"
+ENGINE_FAILED = "模型出错，请稍后重试。"
 
 
 def socket_path(explicit: str | None = None) -> str | None:
@@ -87,8 +88,8 @@ def _refusal(code: str, data: dict) -> EngineError:
         return Refused("螺壳暂时无法处理这项任务" + (f"：{detail}" if detail else "。"), code, retry, detail)
     if code == "unsupported":
         return Refused("这台 Mac 上的螺壳不支持这项功能。", code, None, detail)
-    if code == "engine_failed":
-        return Refused("模型出错，请稍后重试。", code, retry, detail)
+    if code == "engine_failed":          # the engine failed or is restarting: not this mail's fault, ask again later
+        return Busy(ENGINE_FAILED, max(retry or 0.0, 60.0), code, data.get("reason"))   # idle work: no sooner than before
     if code == "input_too_long":
         return Refused("邮件太长，无法处理。", code, None, detail)
     return Refused("螺壳拒绝了这个请求。", code, None, detail)
@@ -250,8 +251,8 @@ class Hub(Link):
                 pacing = ex.code == "busy" and ex.reason == "power_cooldown"
                 if self.level() == "background" and not pacing:
                     later(wait)                       # every idle task waits, not just this one
-                if waited + wait > PATIENCE or not pacing and (self.patient is None or ex.code == "paused"):
-                    raise                             # paused (on battery, too hot...): not worth waiting here
+                if waited + wait > PATIENCE or not pacing and (self.patient is None or ex.code in ("paused", "engine_failed")):
+                    raise                             # paused (on battery, too hot...), engine failed: not worth waiting here
                 if pacing and self.progress:
                     self.progress("cooldown", wait)       # say it waits, not stuck (luoke-mail#25)
                 end = time.monotonic() + wait

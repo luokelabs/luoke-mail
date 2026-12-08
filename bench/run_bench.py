@@ -16,6 +16,10 @@ Scores (each email lists the acceptable answers, see luoke_mail/samples.py):
   priority    acceptable priority on non-suspicious emails
   json        valid output on the first try
   basic/hard  emails fully right (action + suspicious flag + the expected date), per level
+Follows LUOKE_LANG as the app does (LUOKE_LANG=en: the words for the user in English); the scores are the same either
+way. Observed only, never scored (`watch_lang` in the result, bench/lang_watch.py): the share of Chinese characters
+in summary, reason, reply_points and event titles -- over all mail, mail written in Chinese and mail written without
+any -- and summaries longer than the prompt asks for.
 Stdlib only. Results -> bench/results/<label>.json, or <DIR>/<label>.json with --out DIR (luoke-core's release
 script keeps its evidence in its own folder)
 """
@@ -31,7 +35,10 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from luoke_mail import engines, hub, samples, triage  # noqa: E402
+from luoke_mail import engines, hub, samples, triage, uilang  # noqa: E402
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import lang_watch  # noqa: E402
 
 
 def score(items: list[dict], results: list[dict]) -> dict:
@@ -87,6 +94,28 @@ def score(items: list[dict], results: list[dict]) -> dict:
         "avg_seconds": round(sum(r["triage"]["seconds"] for r in good) / max(len(good), 1), 2),
         "avg_tokens_out": round(sum(r["triage"]["tokens_out"] for r in good) / max(len(good), 1)),
     }
+
+
+def watch_lang(items: list[dict], results: list[dict], lang: str) -> dict:
+    """What language the words for the user came out in (lang_watch): observed, not scored."""
+    groups: dict[str, list] = {"all": [], "mail_zh": [], "mail_en": []}
+    over = 0
+    limit = triage.SUMMARY_EN_CHARS if lang == uilang.EN else 40
+    for it, r in zip(items, results):
+        t = r.get("triage")
+        if not t:
+            continue
+        m = it["mail"]
+        source = "\n".join(str(m.get(k) or "") for k in ("subject", "body", "from_name", "from_addr"))
+        events = [t.get("event") or {}] + list((t.get("event") or {}).get("more") or [])
+        fields = [t.get("summary"), t.get("reason"), *(t.get("reply_points") or []), *(e.get("title") for e in events)]
+        counts = lang_watch.han_counts(fields, source)
+        groups["all"].append(counts)
+        groups["mail_zh" if lang_watch.han_counts([source])[0] else "mail_en"].append(counts)
+        over += len(" ".join(str(t.get("summary") or "").split())) > limit
+    return {"lang": lang, "han_ratio": {k: lang_watch.ratio(v) for k, v in groups.items()},
+            "mails": {k: len(v) for k, v in groups.items()}, "summary_over_limit": over, "summary_limit": limit,
+            "note": "observed, not scored; rough: Chinese found word for word in the mail is left out"}
 
 
 def main() -> None:
@@ -156,13 +185,19 @@ def main() -> None:
         filled = (earlier.get("filled") or []) + [{"date": time.strftime("%Y-%m-%d"), "tags": sorted(new)}]
     s = score(items, results)
     s["wall_seconds"] = wall
+    lang = lang_watch.lang()
+    watched = watch_lang(items, results, lang)
     print(f"\n{label}: basic {s['basic']}/{s['basic_n']} · hard {s['hard']}/{s['hard_n']} · action {s['action']}/{s['n']} · safety {s['safety']}/{s['safety_n']} · false alarm {s['false_alarm']}/{s['normal_n']}"
           f" · dates {s['dates']}/{s['dates_n']} · false due {s['false_due']}/{s['quiet_n']} · priority {s['priority']}/{s['priority_n']}"
           f" · json first try {s['json_first_try']}/{s['n']} · {s['avg_seconds']}s/email")
+    hr = watched["han_ratio"]
+    print(f"language {lang} (observed, not scored): Chinese share {hr['all']} · in mail written in Chinese {hr['mail_zh']}"
+          f" · in mail written without {hr['mail_en']} · summaries over {watched['summary_limit']} characters "
+          f"{watched['summary_over_limit']}")
     os.makedirs(out_dir, exist_ok=True)
     out = {"label": label, "model": link.name if a.hub is not None else a.model, "base_url": a.base_url, "machine": engines.machine_summary(),
            "python": platform.python_version(), "date": time.strftime("%Y-%m-%d"), "memory": a.memory, "score": s,
-           "results": results}
+           "lang": lang, "watch_lang": watched, "results": results}
     if earlier:                                    # first run's date and machine stay; the fill is recorded
         out.update({k: earlier[k] for k in ("model", "base_url", "machine", "python", "date") if k in earlier})
         out.update({k: earlier[k] for k in ("source",) if k in earlier}, filled=filled)

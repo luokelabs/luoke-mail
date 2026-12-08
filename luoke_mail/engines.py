@@ -329,13 +329,12 @@ def _chat_json(base_url: str, model: str, messages: list[dict], schema: dict, ap
                max_tokens: int, timeout: float, no_think: bool) -> tuple[str, dict, float]:
     url = base_url.rstrip("/") + "/chat/completions"
     base = {"model": model, "messages": messages, "temperature": 0, "max_tokens": max_tokens}
-    attempts = []
     rf = {"type": "json_schema", "json_schema": {"name": "email_triage", "strict": True, "schema": schema}}
-    if no_think:
-        attempts.append({**base, "response_format": rf, "chat_template_kwargs": {"enable_thinking": False}})
-    attempts.append({**base, "response_format": rf})
-    attempts.append({**base, "response_format": {"type": "json_object"}})
-    attempts.append(base)
+    formats = [{"response_format": rf}, {"response_format": {"type": "json_object"}}, {}]
+    # the thinking switch stays on every simpler format and goes only last: a model that thinks by default
+    # (gemma 4 on luoke-engine) would otherwise think on the fallback, many times slower
+    switches = [{"chat_template_kwargs": {"enable_thinking": False}}, {}] if no_think else [{}]
+    attempts = [{**base, **f, **s} for s in switches for f in formats]
     last = None
     for body in attempts:
         t0 = time.time()

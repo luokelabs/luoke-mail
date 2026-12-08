@@ -3,3 +3,6 @@
     {{#text}}{{text}}{{/text}}{{^text}}（正文为空）{{/text}}
 {{/messages}}
 {{?messages}}（最后一封是{{#last_me}}用户{{/last_me}}{{^last_me}}对方{{/last_me}}写的。）{{/messages}}
+{{#en}}
+(Write what in English.)
+{{/en}}

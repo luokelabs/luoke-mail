@@ -646,13 +646,13 @@ class TriageTests(unittest.TestCase):
         self.assertEqual(triage.prompt_sign(), was)
 
     def test_engine_fallbacks_and_retry(self):
-        calls = []
+        answered = []
 
         def reply(body):
-            calls.append(body)
             if "chat_template_kwargs" in body:
                 return 400, "unknown field"
-            if len(calls) == 2:
+            answered.append(body)
+            if len(answered) == 1:
                 return 200, "我觉得应该回复。"         # not JSON -> analyze() retries
             return 200, GOOD
 
@@ -660,7 +660,35 @@ class TriageTests(unittest.TestCase):
             r = triage.analyze(samples.build()[0]["mail"], engines.Direct(srv.base_url, "test-model"), today=samples.TODAY)
         self.assertEqual(r["action"], "reply")
         self.assertTrue(r["retried"])
-        self.assertEqual(calls[1]["response_format"]["type"], "json_schema")
+        self.assertEqual(answered[0]["response_format"]["type"], "json_schema")   # without the switch, schema first
+
+    def test_a_simpler_format_keeps_thinking_off(self):
+        # a model that thinks unless told not to (gemma 4 on luoke-engine) must not start thinking because the
+        # strict schema was turned away
+        off = {"enable_thinking": False}
+        for code in (400, 422, 500):
+            with self.subTest(code=code):
+                def reply(body):
+                    if body.get("response_format", {}).get("type") == "json_schema":
+                        return code, "json_schema not supported"
+                    return 200, GOOD
+
+                with FakeChat(reply) as srv:
+                    engines.chat_json(srv.base_url, "m", [{"role": "user", "content": "x"}], {"type": "object"})
+                sent = srv.requests
+                self.assertEqual(len(sent), 2)
+                self.assertEqual(sent[0]["chat_template_kwargs"], off)
+                self.assertEqual(sent[1]["response_format"], {"type": "json_object"})
+                self.assertEqual(sent[1]["chat_template_kwargs"], off)
+
+    def test_the_switch_goes_only_when_every_format_failed_with_it(self):
+        def reply(body):
+            return (400, "unknown field") if "chat_template_kwargs" in body else (200, GOOD)
+
+        with FakeChat(reply) as srv:
+            engines.chat_json(srv.base_url, "m", [{"role": "user", "content": "x"}], {"type": "object"})
+        kinds = [(b.get("response_format", {}).get("type"), "chat_template_kwargs" in b) for b in srv.requests]
+        self.assertEqual(kinds, [("json_schema", True), ("json_object", True), (None, True), ("json_schema", False)])
 
     def test_probe_and_scan(self):
         from unittest import mock

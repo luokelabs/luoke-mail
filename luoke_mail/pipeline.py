@@ -56,8 +56,15 @@ def sync(store: Store, account: str, mails: list[dict], analyze: Callable[[dict,
         rule = store.match_rule(it)
         try:
             res = analyze(it, rule)
-        except engines.Busy:
-            stats["waiting"] += len(todo) - done + 1
+        except engines.Busy as e:
+            if e.code != "engine_failed":
+                stats["waiting"] += len(todo) - done + 1
+                break
+            store.set_error(it["id"], str(e))         # the engine failed: this one shows it and goes last next time
+            stats["errors"] += 1
+            if it.get("error") and not older:           # failed before too: maybe this mail, so it holds up nothing
+                continue                                # (the older unread's are put back at each sync instead)
+            stats["waiting"] += len(todo) - done
             break
         except Exception as e:  # noqa: BLE001 - keep going, show the error on the card
             store.set_error(it["id"], str(e))

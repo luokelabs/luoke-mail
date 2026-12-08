@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import re
 
-from . import engines, prompts
+from . import engines, prompts, uilang
 from .memory import marks, mask, sensitive  # noqa: F401 - credentials masked, whatever the model says
 from .triage import _loads
 
@@ -24,6 +24,11 @@ RECEIVED_BATCH = 10
 FACT_TOPICS = tuple(prompts.load("learn-sent").values("topic"))
 SINGLE = ("姓名", "署名", "职位", "单位", "城市", "语言")      # one value at a time: a newer one replaces the older
 LIFE_TOPICS = tuple(prompts.load("learn-orgs").values("topic"))
+# a fact's text is cut to this many characters (the Chinese prompts ask for 30, the English ones for TEXT_EN_SAYS); the
+# topic is the schema's Chinese word in both, a key in the memory
+FACT_CHARS = {uilang.ZH: 60, uilang.EN: 160}
+TEXT_EN_SAYS = 90
+WHO_CHARS = 40              # a name, as the mail writes it: the same in both
 
 
 # where someone else's words begin in a sent message: a forward or a quote, wherever it starts (the parser keeps a
@@ -51,31 +56,41 @@ def _clean(v, limit: int) -> str:
 
 
 # ---- the user's own mail ----------------------------------------------------------------------------------
-def sent_messages(mails: list[dict], me: str) -> list[dict]:
+def _system(p: prompts.Task, lang: str | None) -> dict:
+    return {"topics": p.described("topic"), "en": uilang.resolve(lang) == uilang.EN, "text_chars": TEXT_EN_SAYS}
+
+
+def sent_messages(mails: list[dict], me: str, lang: str | None = None) -> list[dict]:
     p = prompts.load("learn-sent")
     entries = [{"n": i, "date": (m.get("date") or "")[:10], "to": "、".join((m.get("to") or [])[:4]),
                 "cc": "、".join((m.get("cc") or [])[:4]), "subject": m.get("subject") or "", "text": own_text(m)}
                for i, m in enumerate(mails, 1)]
-    return p.messages({"topics": p.described("topic")}, me=me, mails=entries)
+    return p.messages(_system(p, lang), me=me, mails=entries)
 
 
-# how a fact names its organisation when not by the very same string: 「在示例商城有账户」 for shop.example
+# how a fact names its organisation when not by the very same string: 「在示例商城有账户」 for shop.example; in
+# English, a name after at / with / from…: "Has an account at Example Mall"
 _NAMED = re.compile(r"(?:在|用|于|是|通过|持有)([^\s，。、：:；;]{2,}?)(?:的|有|开|办|注册|订|里|上|账)")
+_NAMED_EN = re.compile(r"\b(?i:at|with|from|on|by|via|through|uses?|using)\s+(?:(?i:the)\s+)?[A-Z0-9\u4e00-\u9fff][^\s,.;:]+")
 _GENERIC = {"www", "com", "net", "org", "co", "jp", "cn", "hk", "mail", "info", "news", "the", "inc", "ltd"}
 
 
-def names_org(text: str, who: str) -> bool:
+def names_org(text: str, who: str, lang: str | None = None) -> bool:
     """Whether a fact already says which organisation it is about -- then 「shop.example：」 is not put before it
-    (review, 10-22: 「shop.example：在示例商城有账户」). The same name, a word of it, or 在 / 用 + a name."""
+    (review, 10-22: 「shop.example：在示例商城有账户」). The same name, a word of it, or 在 / 用 + a name; in English
+    (`lang`; None: the current language) also at / with / uses + a name that starts with a capital. Chinese is
+    looked at as it always was: 「订阅 Netflix on Apple TV」 still gets its prefix."""
     low = text.casefold()
     if who.casefold() in low:
         return True
     if any(len(w) >= 3 and w not in _GENERIC and w in low for w in re.split(r"[^0-9a-z\u4e00-\u9fff]+", who.casefold())):
         return True
-    return bool(_NAMED.search(text))
+    return bool(_NAMED.search(text) or (uilang.resolve(lang) == uilang.EN and _NAMED_EN.search(text)))
 
 
-def parse_facts(content: str, count: int, topics=FACT_TOPICS) -> list[dict]:
+def parse_facts(content: str, count: int, topics=FACT_TOPICS, lang: str | None = None) -> list[dict]:
+    lang = uilang.resolve(lang)
+    en = lang == uilang.EN
     obj = _loads(content)
     items = obj.get("facts") if isinstance(obj, dict) else None
     if not isinstance(items, list):
@@ -85,57 +100,62 @@ def parse_facts(content: str, count: int, topics=FACT_TOPICS) -> list[dict]:
         if not isinstance(f, dict):
             continue
         # an organisation's name whole (20 characters cut 「Example Cloud Services Co., Ltd.」 short: review, 10-22)
-        topic, text, who = _clean(f.get("topic"), 8), _clean(f.get("text"), 60), _clean(f.get("who"), 40)
+        topic = _clean(f.get("topic"), 8)
+        text, who = _clean(f.get("text"), FACT_CHARS[lang]), _clean(f.get("who"), WHO_CHARS)
         ns = sorted({int(x) for x in (f.get("n") or []) if isinstance(x, (int, float)) and 1 <= int(x) <= count})
         text, who = mask(text), mask(who)                          # a credential is hidden, the fact kept (ADR 0001)
         if topic not in topics or not text or not ns:
             continue
         if topics is LIFE_TOPICS and who and text.strip(" ：:") == who:   # 「shop.example」 alone says nothing
             continue
-        if topics is LIFE_TOPICS and who and not names_org(text, who):     # 「持有信用卡」 says nothing without the bank
-            text = f"{who}：{text}"
+        if topics is LIFE_TOPICS and who and not names_org(text, who, lang):     # 「持有信用卡」 says nothing without the bank
+            text = f"{who}: {text}" if en else f"{who}：{text}"
         # 「其他」 is a catch-all, not a topic: one fact on it must not take the place of another (luoke-mem 0.19.1)
         key = topic if topic in SINGLE or not (who or topic == "其他") else f"{topic}:{who or text}"
         out.append({"topic": key, "text": text, "n": ns})
     return out
 
 
-def from_sent(mails: list[dict], me: str, link: engines.Link) -> tuple[list[dict] | None, int]:
+def from_sent(mails: list[dict], me: str, link: engines.Link, lang: str | None = None) -> tuple[list[dict] | None, int]:
     """Facts in the first of the user's sent mails -- as many as one request may carry: ([{"topic", "text",
-    "n": [message positions]}], how many mails it read). None for the facts when the model gave no usable answer."""
+    "n": [message positions]}], how many mails it read). None for the facts when the model gave no usable answer.
+    `lang`: the language the text is in (None: the current one)."""
+    lang = uilang.resolve(lang)
     p = prompts.load("learn-sent")
-    count = link.fit("learn-sent", lambda n: sent_messages(mails[:n], me), len(mails), least=1)
+    count = link.fit("learn-sent", lambda n: sent_messages(mails[:n], me, lang), len(mails), least=1)
     mails = mails[:count]
-    messages = sent_messages(mails, me)
+    messages = sent_messages(mails, me, lang)
     for _ in range(2):
         content, _, _ = link.chat("learn-sent", messages, p.schema(), items=len(mails), max_tokens=900)
         try:
-            return parse_facts(content, len(mails)), count
+            return parse_facts(content, len(mails), lang=lang), count
         except ValueError:
             messages = link.again("learn-sent", messages, content, p.retry)
     return None, count                    # no usable answer: not the same as nothing found (an empty list)
 
 
 # ---- what organisations wrote to the user (someone else's words) ------------------------------------------
-def received_messages(senders: list[dict]) -> list[dict]:
+def received_messages(senders: list[dict], lang: str | None = None) -> list[dict]:
     p = prompts.load("learn-orgs")
     entries = [{"n": i, "name": s["name"], "addr": s["addr"], "count": s["count"], "first": s["first"][:7],
                 "last": s["last"][:7], "subjects": list(s["subjects"][:6])} for i, s in enumerate(senders, 1)]
-    return p.messages({"topics": p.described("topic")}, senders=entries)
+    return p.messages(_system(p, lang), senders=entries)
 
 
-def from_received(senders: list[dict], link: engines.Link) -> tuple[list[dict] | None, int]:
+def from_received(senders: list[dict], link: engines.Link, lang: str | None = None) -> tuple[list[dict] | None, int]:
     """Facts about the first organisations -- as many as one request may carry, at most RECEIVED_BATCH -- and how
-    many it looked at. None for the facts when the model gave no usable answer."""
+    many it looked at. None for the facts when the model gave no usable answer. `lang`: the language the text is in
+    (None: the current one)."""
+    lang = uilang.resolve(lang)
     senders = senders[:link.batch("learn-orgs", RECEIVED_BATCH)]
     p = prompts.load("learn-orgs")
-    count = link.fit("learn-orgs", lambda n: received_messages(senders[:n]), len(senders), least=1)
+    count = link.fit("learn-orgs", lambda n: received_messages(senders[:n], lang), len(senders), least=1)
     senders = senders[:count]
-    messages = received_messages(senders)
+    messages = received_messages(senders, lang)
     for _ in range(2):
         content, _, _ = link.chat("learn-orgs", messages, p.schema(), items=len(senders), max_tokens=700)
         try:
-            return parse_facts(content, len(senders), LIFE_TOPICS), count
+            return parse_facts(content, len(senders), LIFE_TOPICS, lang), count
         except ValueError:
             messages = link.again("learn-orgs", messages, content, p.retry)
     return None, count

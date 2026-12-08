@@ -287,7 +287,7 @@ luoke-agent 照效果图核过以后，邮件助手照这里实现；改了这�
 - `status`：`running`、`done`、`cancelled`（停了，做完的照留）、`error`（`error` 是原文，`error_code` 是原因的代号，见「停下的原因」）。跑着时 `result` 是 `null`。
 - `kind`：`sync`、`subscriptions`、`old_scan`、`clean`（清理旧邮件）、`filter_preview`……
 - `result` 只给数：清理旧邮件的 `moved`、`stuck`、`stopped`，`log_id` 交给 `mail_undo_step` 撤销整次清理。
-- `filter_preview` 的 `result`：`{"rule", "checked", "ways": [{"kind", "value", "count", "judged", "risky", "examples"}]}`。`ways` 第一个是这条规则本身，其余是放宽的写法（同域名、同列表）；`count` 过去一年会命中几封，`judged` 其中本机模型看过几封，`risky` 看着不该一起处理的封数，`examples` 是这几封的主题（凭证打码）。`checked: false` 是模型没空看，只有封数。
+- `filter_preview` 的 `result`：`{"rule", "checked", "ways": [{"kind", "value", "count", "judged", "risky", "examples"}], "whole_words"}`。`ways` 第一个是这条规则本身，其余是放宽的写法（同域名、同列表；`subject`、`from` 规则没有）；`count` 过去一年会命中几封，`judged` 其中本机模型看过几封，`risky` 看着不该一起处理的封数，`examples` 是这几封的主题（凭证打码）。`checked: false` 是模型没空看，只有封数。`whole_words: true`：这是 `subject`、`from` 规则，Gmail 按整个词匹配，不按片段，做成过滤器拦下的可能比规则少（「news」不中「newsletter」），要跟用户说。`mail_gmail_filters` 导出了这两种时，答复的 `text` 末尾带这句。
 
 ### `data/providers`
 
@@ -331,6 +331,7 @@ luoke-agent 照效果图核过以后，邮件助手照这里实现；改了这�
           "model": "…"}}
 ```
 
+- `kind`：`sender`（发件人地址）、`domain`（域名，连子域名）、`list`（邮件列表）比整个值；`subject`（主题包含）、`from`（发件人包含：显示名和地址）比片段，不分大小写，全角半角算一样，看不见的字符不算，至少 3 个字母或数字（一个汉字算 2 个），太短的 `mail_rule_add` 报错；`from` 的值去掉英文引号（比的那一串里没有引号）。`value` 存的是小写。
 - 规则没有「启用 / 停用」，只有有和删掉。`gmail`：这个邮箱是 Gmail，能导出成过滤器。
 - `more.power_by_luoke`：功耗由螺壳统一管，这一项不用在这里改。`more.learn`、`more.sites`：从邮件中了解你、你的网站和博客。
 - 添加、移除邮箱和清除全部数据还不在这里（见动作表）。
@@ -416,7 +417,7 @@ luoke-agent 照效果图核过以后，邮件助手照这里实现；改了这�
 | `mail_digest_open` | `account, id` | 记一次打开 | — |
 | `mail_digest_reading` | `account, on` | 精选读订阅：`false` 读完手上这一封就停，`true` 接着读 | 可撤销（再点一次） |
 | `mail_digest_source` | `account, key, on, name?` | 把一个发件人加进精选来源（`on: true`）或移出；`key` 是 `data/clean` 里发件人的 `key` | 可撤销（再点一次） |
-| `mail_rule_add` / `mail_rule_delete` | `account, kind, value, action` / `account, id` | 加、删规则 | 删了可撤销 |
+| `mail_rule_add` / `mail_rule_delete` | `account, kind, value, action` / `account, id` | 加、删规则；`kind` 见 `data/settings` | 删了可撤销 |
 | `mail_gmail_filters` | `account, all?` | 导出 Gmail 过滤器文件（§4 saveFile） | — |
 | `mail_set_name` | `account, name` | 改显示名，空的改回默认 | 可改回 |
 | `mail_settings` | `key, value`（数可以写成文字，`"30"`） | 改一项：`mode_write`（开之前页上要先说明、用户确认）、`mark_read`、`threads`、`fetch_days`、`fetch_limit`、`signature`、`power`、`auto_enabled`（开之前同样先说明）、`auto_every` | 可改回 |

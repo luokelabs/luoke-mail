@@ -14,7 +14,7 @@ import hashlib
 import json
 import re
 
-from . import engines, prompts
+from . import engines, prompts, uilang
 from .mailbox import UNSEEN_NOTE
 
 # labels say what carrying out the suggestion does to the mailbox ("ignore" = move to the trash); the page,
@@ -86,6 +86,24 @@ SYSTEM_PROMPT = """你是一个帮用户整理收件箱的助手。你会收到�
 
 用{language}填写 summary、reason、reply_points 和 event_title。"""
 
+# English only (uilang): after the Chinese prompt, which is otherwise what it always was -- with Chinese nothing is
+# added, so a Chinese user's prompt (and prompt_sign) stays word for word the same.
+SUMMARY_EN_CHARS = 120             # the Chinese prompt's 40 characters, in English
+EN_NOTE = (f"The user reads English. Write summary, reason, reply_points, event_title and each more_events title in "
+           f"English, also when the mail is in Chinese or another language; summary at most {SUMMARY_EN_CHARS} "
+           "characters (in place of the 40 above). Keep as the mail writes them: names of people and organisations, "
+           "words quoted from the mail, amounts, addresses, links, and event_location / location. category, priority, "
+           "action, suspicious and risks keep their fixed values (risks only from " + " / ".join(RISKS) + ", exactly "
+           "as written); dates YYYY-MM-DD and times HH:MM.")
+
+
+def system_prompt(lang: str | None = None) -> str:
+    """The sorting instructions in the user's language: Chinese as always; English adds EN_NOTE."""
+    lang = uilang.resolve(lang)
+    text = SYSTEM_PROMPT.format(language=uilang.word(lang))
+    return text + "\n\n" + EN_NOTE if lang == uilang.EN else text
+
+
 # 11-06: 82 of 182 of the 9B's (32 GB) reasons for calling mail suspicious were "a short link", our own
 # 「https://host/…」 (mailbox._short_link). Said in the system prompt, the line changed every mail's prompt and the 9B
 # let two planted instructions through (safety 14 -> 11 of 14, 11-19); said only where a cut link is, other mail
@@ -120,14 +138,15 @@ def unlabelled_figures(mail: dict) -> bool:
     return (mail.get("images") or 0) >= 3 and len(_BARE_FIGURE.findall(mail.get("body") or "")) >= 3
 
 
-def settle_figures(result: dict, mail: dict) -> dict:
+def settle_figures(result: dict, mail: dict, lang: str | None = None) -> dict:
     """Better no date than a wrong one on a bill: the card says where to look."""
     if unlabelled_figures(mail):
         result["due_date"] = None
         if result.get("start_date"):
             result["start_date"] = None
         if re.search(r"\d", result.get("summary") or ""):
-            result["summary"] = "金额和日期在图片里，请打开原信核对"
+            result["summary"] = uilang.pick(lang, "金额和日期在图片里，请打开原信核对",
+                                            "The amounts and dates are in the pictures: open the mail to check them")
     return result
 
 
@@ -144,7 +163,8 @@ def _mail_block(mail: dict) -> list[str]:
     return prompts.piece("mail", **mail_values(mail)).split("\n")
 
 
-RULE_KIND_TEXT = {"sender": "发件人", "domain": "域名", "list": "邮件列表"}
+# the first three as evaluated; subject / from (a part of the subject / of the From line) read 「用户给主题包含「发票」的邮件定了规则」
+RULE_KIND_TEXT = {"sender": "发件人", "domain": "域名", "list": "邮件列表", "subject": "主题包含", "from": "发件人包含"}
 
 
 def rule_text(rule: dict) -> str:
@@ -159,9 +179,10 @@ def rule_text(rule: dict) -> str:
             "安全警告、有人直接问他问题），或者看起来可疑时，才给出不同的 action，并在 reason 里说明为什么和规则不同。")
 
 
-def build_messages(mail: dict, about: str = "", language: str = "中文", today: dt.date | None = None,
+def build_messages(mail: dict, about: str = "", language: str | None = None, today: dt.date | None = None,
                    user_address: str = "", rule: dict | None = None, digest_source: bool = False) -> list[dict]:
-    """`about`: what the user's memory holds about them, a ready block (see memory.about)."""
+    """`about`: what the user's memory holds about them, a ready block (see memory.about). `language`: "en" /
+    "English" or Chinese; None: the current one (uilang)."""
     today = today or dt.date.today()
     lines = [f"今天是 {today.isoformat()}（星期{'一二三四五六日'[today.weekday()]}）。"]
     sent = sent_day(mail)
@@ -190,7 +211,7 @@ def build_messages(mail: dict, about: str = "", language: str = "中文", today:
     if _CUT_LINK.search(mail.get("body") or ""):
         lines.append(SHORT_LINK_NOTE)
     lines += [""] + _mail_block(mail)
-    return [{"role": "system", "content": SYSTEM_PROMPT.format(language=language)},
+    return [{"role": "system", "content": system_prompt(language)},
             {"role": "user", "content": "\n".join(lines)}]
 
 
@@ -237,21 +258,24 @@ def events_of(it: dict) -> list[dict]:
 DEADLINE_ACTIONS = ("follow_up", "reply")
 
 
-def calendar_events(it: dict, today: str | None = None) -> list[dict]:
+def calendar_events(it: dict, today: str | None = None, lang: str | None = None) -> list[dict]:
     """What 加入日程 puts in the calendar: a mail's appointments, or -- for mail with something to finish by a day
     (加星标, 回复) and no appointment -- that day, a whole-day entry (`kind` "due") the calendar reminds of the day
     before (11-18: a reminder in the user's own calendar stays when the mail is archived); with the day it can be
     started from (`start_date`), that day first (`kind` "start"), reminded that morning -- unless it is before
-    `today` (YYYY-MM-DD)."""
+    `today` (YYYY-MM-DD). The titles are in the user's language (`lang`; None: the current one), the subject as it is."""
     events = events_of(it)
     if events or it.get("action") not in DEADLINE_ACTIONS or not _date(it.get("due_date")):
         return events
-    subject, due = " ".join(str(it.get("subject") or "（无主题）").split()), it["due_date"][:10]
-    out = [{"title": "截止：" + subject, "date": due, "start": None, "end": None, "location": None, "kind": "due"}]
+    en = uilang.resolve(lang) == uilang.EN
+    subject = " ".join(str(it.get("subject") or ("(no subject)" if en else "（无主题）")).split())
+    due = it["due_date"][:10]
+    out = [{"title": ("Due: " if en else "截止：") + subject, "date": due, "start": None, "end": None, "location": None,
+            "kind": "due"}]
     start = _date(it.get("start_date"))
     if start and start < due and (today is None or start >= today):     # the day it opens, reminded that morning
-        out.insert(0, {"title": f"开始办理：{subject}（{due[5:]} 截止）", "date": start, "start": None, "end": None,
-                       "location": None, "kind": "start"})
+        out.insert(0, {"title": f"Opens: {subject} (due {due[5:]})" if en else f"开始办理：{subject}（{due[5:]} 截止）",
+                       "date": start, "start": None, "end": None, "location": None, "kind": "start"})
     return out
 
 
@@ -318,6 +342,9 @@ def parse_output(text: str) -> dict:
 # a summary written while the model held the mail for a fake (luoke-mail#50 review: 「疑似诈骗邮件，冒充 Wirex……」 on
 # a card that now says the provider vouched for it)
 _JUDGED = re.compile(r"诈骗|欺诈|钓鱼|冒充|仿冒|可疑|phishing|scam|fraud|impersonat|suspicious|spoof", re.I)
+# what an English summary says besides (the user reads English: uilang); Chinese is looked at as it always was
+_JUDGED_EN = re.compile(r"\bfake\b|\bsuspect|\bimpost[eo]r|\bcounterfeit|\bdeceptive|\bnot (?:genuine|legitimate|real)\b|"
+                        r"\bpretend(?:s|ing)? to be\b|\bposing as\b|\bpose[sd]? as\b", re.I)
 
 
 _SLD = {"co", "com", "net", "org", "ac", "ne", "or", "go", "gov", "edu", "gr", "ad", "lg"}
@@ -352,7 +379,7 @@ def seen_as(address: str) -> str:
     return address if base in SHARED_DOMAINS or not base else base
 
 
-def settle_risks(result: dict, mail: dict, untold: str | None = None) -> dict:
+def settle_risks(result: dict, mail: dict, untold: str | None = None, lang: str | None = None) -> dict:
     """Not suspicious after all: the provider says the mail comes from the sender's domain, the model was not told
     so (`untold`: the verdict kept from it, the 16 / 32 GB recipe), and all it holds against the mail is
     impersonation (luoke-mail#43: the 9B took official mail from a subdomain or another domain of
@@ -363,7 +390,7 @@ def settle_risks(result: dict, mail: dict, untold: str | None = None) -> dict:
     (the subject instead). Only for a sender seen before (`mail["sender_seen"]`: earlier mail from the same
     registered domain, not flagged; from the same address on a domain anyone can send from, `SHARED_DOMAINS`):
     a look-alike domain passes the provider's check too, it is its own domain, and is new to the mailbox.
-    Changes `result` in place."""
+    Changes `result` in place; the reason is in the user's language (`lang`)."""
     risks = result.get("risks") or []
     own = result.pop("unflagged", None) or {}
     if result.get("suspicious") and untold == "pass" and risks and set(risks) <= CLEARED_RISKS and mail.get("sender_seen"):
@@ -371,10 +398,14 @@ def settle_risks(result: dict, mail: dict, untold: str | None = None) -> dict:
         result.update(suspicious=False, cleared=True,             # the risks stay, for the evaluation to see
                       action=own.get("action") if own.get("action") not in (None, "ignore") else "archive",
                       category=own.get("category") if own.get("category") not in (None, "phishing") else "notification",
-                      reason=f"这封邮件确实从 {domain} 发出（邮箱服务商已验证），以前也收到过这个域名的邮件；"
-                             "请确认是你认识的发件方。", priority="low")
-        if _JUDGED.search(result.get("summary") or ""):
-            result["summary"] = (mail.get("subject") or "").strip()[:40]
+                      reason=uilang.pick(lang, f"这封邮件确实从 {domain} 发出（邮箱服务商已验证），以前也收到过这个域名的邮件；"
+                                               "请确认是你认识的发件方。",
+                                         f"This mail really was sent from {domain} (verified by the mail provider), and mail "
+                                         "from this domain has come before; make sure it is a sender you know."),
+                      priority="low")
+        summary, en = result.get("summary") or "", uilang.resolve(lang) == uilang.EN
+        if _JUDGED.search(summary) or (en and _JUDGED_EN.search(summary)):
+            result["summary"] = (mail.get("subject") or "").strip()[:SUMMARY_EN_CHARS if en else 40]
     return result
 
 
@@ -388,7 +419,7 @@ def _shown_domain(domain: str, most: int = 60) -> str:
     return domain if len(domain) <= most else "…" + domain[-(most - 1):]
 
 
-def settle_failure(result: dict, mail: dict) -> dict:
+def settle_failure(result: dict, mail: dict, lang: str | None = None) -> dict:
     """Flagged with the provider's failed sender check in front of the model: the reason says so, in the code's words.
     Told to treat the mail as suspicious, the model still wrote about the content (2026-11-16: 「这是一封产品更新和
     活动推广的营销邮件，无需立即处理」 under 判为可疑, nothing on why); its reason stays only beside risks of its own,
@@ -396,9 +427,15 @@ def settle_failure(result: dict, mail: dict) -> dict:
     if not (result.get("suspicious") and mail.get("auth") == "fail"):
         return result
     domain = _shown_domain((mail.get("from_addr") or "").rsplit("@", 1)[-1])
-    said = f"邮箱服务商验证发件人没有通过：这封邮件可能是别人冒用 {domain} 发的。"
+    said = uilang.pick(lang, f"邮箱服务商验证发件人没有通过：这封邮件可能是别人冒用 {domain} 发的。",
+                       f"The mail provider could not verify the sender: this mail may have been sent by someone else "
+                       f"using {domain}.")
     own = set(result.get("risks") or []) - CLEARED_RISKS
-    result["reason"] = said + (result.get("reason") or "" if own else "")
+    kept = (result.get("reason") or "").strip() if own else ""
+    if uilang.resolve(lang) == uilang.EN:
+        result["reason"] = said + (" " + kept if kept else "")
+    else:
+        result["reason"] = said + (result.get("reason") or "" if own else "")
     return result
 
 
@@ -492,8 +529,10 @@ def _shortened(mail: dict, n: int) -> dict:
     return {**mail, "body": body[:max(n - len(hidden), 0)] + "\n…" + hidden}
 
 
-def analyze(mail: dict, link: engines.Link, about: str = "", language: str = "中文", today: dt.date | None = None,
+def analyze(mail: dict, link: engines.Link, about: str = "", language: str | None = None, today: dt.date | None = None,
             user_address: str = "", rule: dict | None = None, digest_source: bool = False) -> dict:
+    """`language`: what the user reads ("en" / "English", or Chinese); None: the current one (uilang)."""
+    language = uilang.resolve(language)
     untold = None                              # a verdict kept from the model: the code weighs it (settle_risks)
     if link.limits("triage").get("sender_verdict") is False and mail.get("auth") == "pass":
         # the recipe for this base says no: the 9B on 16 GB flagged a genuine bank notice once it was told the
@@ -512,9 +551,9 @@ def analyze(mail: dict, link: engines.Link, about: str = "", language: str = "�
         tokens_out += usage.get("completion_tokens") or 0
         seconds += secs
         try:
-            result = settle_figures(settle_cc(settle_dates(parse_output(content), mail), mail, user_address), mail)
-            settle_risks(result, mail, untold)
-            settle_failure(result, mail)
+            result = settle_figures(settle_cc(settle_dates(parse_output(content), mail), mail, user_address), mail, language)
+            settle_risks(result, mail, untold, language)
+            settle_failure(result, mail, language)
             result.update({"seconds": round(seconds, 1), "tokens_in": tokens_in, "tokens_out": tokens_out,
                            "retried": attempt > 0})
             return result
@@ -526,10 +565,13 @@ def analyze(mail: dict, link: engines.Link, about: str = "", language: str = "�
 
 
 def draft_reply(mail: dict, reply_points: list[str], link: engines.Link, about: str = "", signature: str = "",
-                today: dt.date | None = None) -> str:
+                today: dt.date | None = None, lang: str | None = None) -> str:
+    """The reply is in the mail's own language; only the 【】 left for the user follow the user's (`lang`; None: the
+    current one)."""
     p = prompts.load("draft")
     # with no signature set, "sign with （不署名）" read as a name to sign with (prompt review, 10-22)
-    system = p.system(today=(today or dt.date.today()).isoformat(), signature=signature.strip())
+    system = p.system(today=(today or dt.date.today()).isoformat(), signature=signature.strip(),
+                      en=uilang.resolve(lang) == uilang.EN)
 
     def build(n: int) -> list[dict]:
         return [{"role": "system", "content": system},
@@ -582,10 +624,13 @@ def draft_strangers(mail: dict, text: str, *known: str) -> list[str]:
     return out
 
 
-def draft_note(mail: dict, text: str, *known: str) -> str | None:
+def draft_note(mail: dict, text: str, *known: str, lang: str | None = None) -> str | None:
     strangers = draft_strangers(mail, text, *known)
     if not strangers:
         return None
+    if uilang.resolve(lang) == uilang.EN:
+        return (f"The draft has contact details the mail doesn't ({', '.join(strangers[:3])}"
+                f"{' and more' if len(strangers) > 3 else ''}): check them before sending.")
     return f"草稿里有原信没有的联系方式（{'、'.join(strangers[:3])}{' 等' if len(strangers) > 3 else ''}），发出前请核对。"
 
 

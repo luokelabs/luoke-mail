@@ -10,11 +10,14 @@ from __future__ import annotations
 import json
 import re
 
-from . import engines, prompts
+from . import engines, prompts, uilang
 
 STATES = {"them": "在等对方", "you": "现在等你", "done": "已了结"}
 MOST_MESSAGES = 6          # the last ones of a thread: enough to see who answered whom
 MESSAGE_CHARS = 600
+# what is waiting, cut to this many characters (the Chinese prompt asks for 25, the English one for WHAT_EN_SAYS)
+WHAT_CHARS = {uilang.ZH: 40, uilang.EN: 100}
+WHAT_EN_SAYS = 70
 
 # what the model is asked for, and what it means here: "them" / "you" were read by a 9B model as "who is
 # waiting" rather than "whose turn" (internal-1019: four conversations owed by the user came back as them, the
@@ -23,17 +26,19 @@ MESSAGE_CHARS = 600
 ANSWERS = {"user_turn": "you", "other_turn": "them", "done": "done"}
 
 
-def build_messages(thread: list[dict], n: int | None = None) -> list[dict]:
-    """`thread`: [{"me": bool, "name", "date" (YYYY-MM-DD...), "subject", "text"}], oldest first; the last `n`."""
+def build_messages(thread: list[dict], n: int | None = None, lang: str | None = None) -> list[dict]:
+    """`thread`: [{"me": bool, "name", "date" (YYYY-MM-DD...), "subject", "text"}], oldest first; the last `n`.
+    `lang`: what the user reads (None: the current language)."""
     shown = thread[-(n or MOST_MESSAGES):]
     entries = [{"n": i, "date": (m.get("date") or "")[:10], "me": bool(m.get("me")), "name": m.get("name") or "",
                 "subject": m.get("subject") or "", "text": " ".join((m.get("text") or "").split())[:MESSAGE_CHARS]}
                for i, m in enumerate(shown, 1)]
     p = prompts.load("thread")
-    return p.messages({"states": p.described("state")}, messages=entries, last_me=bool(shown and shown[-1].get("me")))
+    system = {"states": p.described("state"), "en": uilang.resolve(lang) == uilang.EN, "what_chars": WHAT_EN_SAYS}
+    return p.messages(system, messages=entries, last_me=bool(shown and shown[-1].get("me")), en=system["en"])
 
 
-def parse(content: str) -> dict:
+def parse(content: str, lang: str | None = None) -> dict:
     text = re.sub(r"<think>.*?</think>", "", content or "", flags=re.S).strip()
     text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text)
     m = re.search(r"\{.*\}", text, re.S)
@@ -46,19 +51,20 @@ def parse(content: str) -> dict:
         raise ValueError("state 不在可选值里")
     since = str(obj.get("since") or "").strip()[:10]
     since = since if re.fullmatch(r"\d{4}-\d{2}-\d{2}", since) else ""
-    what = " ".join(str(obj.get("what") or "").split())[:40]
+    what = " ".join(str(obj.get("what") or "").split())[:WHAT_CHARS[uilang.resolve(lang)]]
     return {"state": state, "since": since if state != "done" else "", "what": what if state != "done" else ""}
 
 
-def judge(thread: list[dict], link: engines.Link) -> dict:
-    """{"state", "since", "what"} for one thread; after two unusable answers, "done" -- a failure never says
-    the user is the one holding things up."""
-    n = link.fit("thread", lambda k: build_messages(thread, k), min(len(thread), MOST_MESSAGES), least=1)
-    messages = build_messages(thread, n)
+def judge(thread: list[dict], link: engines.Link, lang: str | None = None) -> dict:
+    """{"state", "since", "what"} for one thread (what in `lang`; None: the current language); after two unusable
+    answers, "done" -- a failure never says the user is the one holding things up."""
+    lang = uilang.resolve(lang)
+    n = link.fit("thread", lambda k: build_messages(thread, k, lang), min(len(thread), MOST_MESSAGES), least=1)
+    messages = build_messages(thread, n, lang)
     for _ in range(2):
         content, _, _ = link.chat("thread", messages, prompts.load("thread").schema(), items=1, max_tokens=300)
         try:
-            return parse(content)
+            return parse(content, lang)
         except (ValueError, TypeError):
             continue
     return {"state": "done", "since": "", "what": ""}

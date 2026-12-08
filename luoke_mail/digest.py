@@ -14,7 +14,7 @@ from email import policy
 from html.parser import HTMLParser
 from urllib.parse import urlparse
 
-from . import engines, prompts
+from . import engines, prompts, uilang
 from .mailbox import _decode_part, parse_message, prefers_html
 from .triage import _loads
 
@@ -133,11 +133,21 @@ def read(raw: bytes) -> dict:
 
 
 # ---- reading one newsletter -------------------------------------------------------------------------------
+# what a piece's words are cut to, by language: more than the prompt asks for (Chinese: 30 and 80 characters for title
+# and summary; English: EN_SAYS), so an answer a little long is kept whole
+LIMITS = {uilang.ZH: {"title": 60, "summary": 200, "why": 80, "topic": 20},
+          uilang.EN: {"title": 160, "summary": 500, "why": 240, "topic": 40}}
+EN_SAYS = {"title_chars": 80, "summary_chars": 220, "why_chars": 120, "topic_chars": 30}
+
+
 def build_messages(mail: dict, taste: str, liked: list[str], disliked: list[str], today: dt.date,
-                   language: str = "中文") -> list[dict]:
+                   language: str | None = None) -> list[dict]:
+    """`language`: what the user reads ("en" / "English", or Chinese); None: the current one (uilang)."""
+    lang = uilang.resolve(language)
     links = [{"n": l["n"], "text": l["text"], "host": l["host"]} for l in mail.get("links") or []]
+    system = {"language": uilang.word(lang), "en": lang == uilang.EN, **EN_SAYS}
     return prompts.load("digest-read").messages(
-        {"language": language}, today=today.isoformat(), taste=taste or "", liked=list(liked), disliked=list(disliked),
+        system, today=today.isoformat(), taste=taste or "", liked=list(liked), disliked=list(disliked),
         from_name=mail.get("from_name") or "", from_addr=mail.get("from_addr") or "", date=mail.get("date") or "",
         subject=mail.get("subject") or "", text=mail.get("text") or "", links=links)
 
@@ -146,7 +156,8 @@ def _clean(v, limit: int) -> str:
     return " ".join(str(v or "").split())[:limit]
 
 
-def parse(content: str, links: list[dict]) -> list[dict]:
+def parse(content: str, links: list[dict], lang: str | None = None) -> list[dict]:
+    cap = LIMITS[uilang.resolve(lang)]
     obj = _loads(content)
     items = obj.get("items") if isinstance(obj, dict) else obj if isinstance(obj, list) else None
     if not isinstance(items, list):
@@ -154,7 +165,7 @@ def parse(content: str, links: list[dict]) -> list[dict]:
     by_n = {l["n"]: l for l in links}
     out = []
     for it in items[:MAX_ITEMS]:
-        if not isinstance(it, dict) or not _clean(it.get("title"), 60):
+        if not isinstance(it, dict) or not _clean(it.get("title"), cap["title"]):
             continue
         try:
             score = max(0, min(3, int(it.get("score") or 0)))
@@ -164,20 +175,23 @@ def parse(content: str, links: list[dict]) -> list[dict]:
             link = by_n.get(int(it["link"])) if it.get("link") is not None else None
         except (TypeError, ValueError):
             link = None
-        topics = [_clean(t, 20) for t in (it.get("topics") or []) if _clean(t, 20)][:3] if isinstance(it.get("topics"), list) else []
-        out.append({"title": _clean(it.get("title"), 60), "summary": _clean(it.get("summary"), 200),
+        topics = ([_clean(t, cap["topic"]) for t in (it.get("topics") or []) if _clean(t, cap["topic"])][:3]
+                  if isinstance(it.get("topics"), list) else [])
+        out.append({"title": _clean(it.get("title"), cap["title"]), "summary": _clean(it.get("summary"), cap["summary"]),
                     "url": link["url"] if link else None, "host": link["host"] if link else None, "topics": topics,
-                    "lasting": bool(it.get("lasting")), "score": score, "why": _clean(it.get("why"), 80) if score >= PICK else ""})
+                    "lasting": bool(it.get("lasting")), "score": score,
+                    "why": _clean(it.get("why"), cap["why"]) if score >= PICK else ""})
     return out
 
 
 def extract(mail: dict, taste: str, liked: list[str], disliked: list[str], today: dt.date, link: engines.Link,
-            language: str = "中文") -> list[dict] | None:
+            language: str | None = None) -> list[dict] | None:
     """The pieces of one newsletter, scored; None after two unusable answers. Raises EngineError when the model
     service can't be reached (the caller tries again later). A text longer than one request may carry is cut:
     the first part usually holds the main pieces."""
     text = mail.get("text") or ""
     schema = prompts.load("digest-read").schema()
+    language = uilang.resolve(language)
 
     def build(n: int) -> list[dict]:
         return build_messages({**mail, "text": text[:n]} if n < len(text) else mail, taste, liked, disliked, today, language)
@@ -191,12 +205,12 @@ def extract(mail: dict, taste: str, liked: list[str], disliked: list[str], today
         messages = build(SHORT_TEXT)
         content, _, _ = link.chat("digest-read", messages, schema, max_tokens=1400, timeout=600)
     try:
-        return parse(content, mail.get("links") or [])
+        return parse(content, mail.get("links") or [], language)
     except ValueError:                           # one more try, telling the model what was wrong
         messages = link.again("digest-read", messages, content, prompts.load("digest-read").retry)
         content, _, _ = link.chat("digest-read", messages, schema, max_tokens=1400, timeout=600)
     try:
-        return parse(content, mail.get("links") or [])
+        return parse(content, mail.get("links") or [], language)
     except ValueError:
         return None
 

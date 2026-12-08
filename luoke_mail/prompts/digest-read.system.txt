@@ -8,6 +8,9 @@
 - topics：1 到 3 个简短的话题词
 - summary：score 为 2 或 3 时，用一两句话说清讲了什么，只依据邮件原文，不编造，不超过 80 个字，用{{language}}；否则填空字符串
 - why：score 为 2 或 3 时，用一句话说明为什么值得读：和下面列出的哪个关注点有关；没有列出关注点时，说它本身的分量（不要编一个用户的兴趣）；否则填空字符串
+{{#en}}
+The user reads English: write title (at most {{title_chars}} characters), summary (at most {{summary_chars}} characters), why (one sentence, at most {{why_chars}} characters) and topics (each at most {{topic_chars}} characters) in English, also when the newsletter is in Chinese or another language; these limits are in place of the ones above. Keep names of people, organisations and products as the newsletter writes them.
+{{/en}}
 
 按下面「用户关注的话题」「不感兴趣」和用户点过的例子打分；和不感兴趣的内容相关的，score 不超过 1。2 分以上要克制，大多数内容应该是 0 或 1。
 只输出 JSON：{"items": [...]}。

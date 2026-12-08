@@ -81,6 +81,7 @@ def _gmail_note(w, p: kit.Page, src: str, acct: str, rules: list, gmail: bool) -
     say = (f"将导出 {len(chosen)} 个过滤器，导入后由 Gmail 自动处理之后的邮件。"
            + ("" if fresh else "这些规则以前导出过，再导入一次会在 Gmail 里多出重复的过滤器。")
            + ("Gmail 过滤器不支持移到垃圾邮件，这类规则会改为删除。" if spam else "")
+           + (gmailfilters.WORD_NOTE if any(r["kind"] in gmailfilters.WORD_KINDS for r in chosen) else "")
            + ("示例数据，无需导入。" if acct == "demo" else IMPORT + "如需停用，请在 Gmail 的过滤器设置中删除。在此删除规则不会影响 Gmail。"))
     p.add(p.row(p.do(f"导出到 Gmail（{len(fresh)} 条）" if fresh else "重新导出全部", "gmail_filters",
                      {"source": src} if fresh else {"source": src, "include_exported": True}, confirm=say),
@@ -129,7 +130,7 @@ def build(w, p: kit.Page, view: dict) -> None:
     kinds = list(RULE_KINDS.items())
     p.add(p.card(p.text("添加规则", "h5"),
                  p.choice("kind", "类型", kinds, kinds[0][0]),
-                 p.field("value", "内容（例如 news.shop.example）"),
+                 p.field("value", "内容（例如 news.shop.example 或 发票）"),
                  p.choice("action", "处理方式", list(triage.RULE_ACTIONS.items()), "archive"),
                  p.do("添加", "/api/rules", {"source": src, "kind": {"$input": "choices/kind"},
                                             "value": {"$input": "fields/value"}, "action": {"$input": "choices/action"}},

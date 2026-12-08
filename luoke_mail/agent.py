@@ -747,13 +747,16 @@ class Agent:
                 extra[k] = self._calendar_button(acct, pid, k, it, compact=new, file=True)
         ids = [i for e in entries.values() for i in e["ids"]]
         see = _look(pid, {"id": ids[0]}) if len(ids) == 1 else _see(pid, "在邮件助手中查看", acct=acct, lst="needs")
-        # the button counts what is picked 完成 (nothing by itself: 暂不处理); an older core, a plain one
+        # the button counts what is picked 完成 (nothing by itself: 暂不处理); an older core, a plain one. Counting none,
+        # it isn't drawn: 暂不处理 is a button of its own, so the card can always be cleared
         counted = "countLabel" in _features()
+        keep = cards.button("暂不处理", "mail_apply_plan", {"plan_id": pid, "choices": {k: ["keep"] for k in entries}},
+                            icon="circle-minus")
         msgs = cards.plan_card(pid, _due_title(entries), self._rows(entries, extra=extra if new else None),
                                apply_event="mail_apply_plan", plan_id=pid, note=note,
                                apply_label="标为完成 {n} 封" if counted else "按所选处理",
                                apply_count={"path": "/choices", "value": "complete"} if counted else None,
-                               badge=self._box(acct), extra_buttons=([] if new else list(extra.values())[:3]) + [see],
+                               badge=self._box(acct), extra_buttons=[keep] + ([] if new else list(extra.values())[:3]) + [see],
                                update=update, id_prefix=f"s{int(time.time())}-" if update else "", features=_features())
         return _subtitled(msgs, self._box(acct))
 

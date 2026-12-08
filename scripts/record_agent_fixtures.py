@@ -616,7 +616,7 @@ SCENARIOS = [
               "打开这封（`data/mail`）：`ways` 是 `[\"complete\", \"calendar\"]`，`events` 一项 `kind: due`、截止那天。",
               "体检预约：`data/inbox` 的行上 `start: 2026-10-22`、`due: 2026-11-05`、`due_soon: false`，窗口写「10-22 至 11-05」；"
               "「邮箱」卡片上这行的标签已经写好「10-22 至 11-05」。开放那天它进 `due`，标签「今天起可办理」。",
-              "卡片上选「完成」点主按钮（`count` 数选了「完成」的行，字是「标为完成 {n} 封」，0 行时不画，核心没列 `countLabel` 时写「按所选处理」）：答复带 `done: true`，结果卡的 root 带 `group`（`<邮箱>/complete`）；这件从 outbox 撤下，"
+              "主按钮的 `count` 数选了「完成」的行（字是「标为完成 {n} 封」，0 行时不画，核心没列 `countLabel` 时写「按所选处理」）；旁边一个「暂不处理」一直画着，点了这几封都放一天、卡片撤下（行都选暂不处理时主按钮不画，靠它清掉卡片）。选「完成」点主按钮：答复带 `done: true`，结果卡的 root 带 `group`（`<邮箱>/complete`）；这件从 outbox 撤下，"
               "「已归档待处理」不再列它。"],
              due),
     Scenario("search", "问螺壳搜邮件",

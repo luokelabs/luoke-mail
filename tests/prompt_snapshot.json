@@ -3,27 +3,55 @@
   "requests": 34,
   "sha256": "baad6a43560073c3bfe90e900029783f646ce05bd894fa5fc4ad6c3a20e4f2c3"
  },
+ "cleanup@en": {
+  "requests": 34,
+  "sha256": "baad6a43560073c3bfe90e900029783f646ce05bd894fa5fc4ad6c3a20e4f2c3"
+ },
  "digest-pick": {
   "requests": 16,
   "sha256": "0e0401cfe77bf682cbb1ae209a83becac89fd5372db0db94aacca8241c58229e"
  },
+ "digest-pick@en": {
+  "requests": 16,
+  "sha256": "bf01d5e23e54067ab4a3eaa5f2a1e9f3262a2fea77d34e20392aa593a69502e6"
+ },
  "digest-read": {
   "requests": 76,
-  "sha256": "76c649bee70b03204e7f0d55278bacd0c2059428d8972b409c2b4f9d693adebb"
+  "sha256": "24fa0689d1aa87580e1d132f818709d5cf77a13ce75a7e8b936f2b5459b9f0c3"
+ },
+ "digest-read@en": {
+  "requests": 76,
+  "sha256": "bef275d801270fe4db03b6cf21ee4fe2eff83288e7a524cdc2b3c3ac1a812234"
  },
  "draft": {
   "requests": 600,
   "sha256": "2816d01b146ed822dcfe4e766e5673c726f67d8e8401254f1789e1c7e44e374a"
  },
+ "draft@en": {
+  "requests": 600,
+  "sha256": "f545dd24902b90a8522c1ccf30f0359ee223cc8e28a413129f21c476b546a294"
+ },
  "learn-orgs": {
   "requests": 8,
-  "sha256": "32271586f1685574b1157a51dac3c5eeafbc3554f0245fc0c83f045e2226655f"
+  "sha256": "006aa1e031b2dc0c47307ae8afe1ea94efcfd10f22aaa1dda1b10fec4c18e1a7"
+ },
+ "learn-orgs@en": {
+  "requests": 8,
+  "sha256": "81c82d78b6665a36aa24f2daaa1725894b24b5a62a93642253c544c633959b02"
  },
  "learn-sent": {
   "requests": 16,
   "sha256": "0827f92ed98a8165c8e1eb462ef2a090080c4a1b5b4ceb0050ef9470b97bf7ef"
  },
+ "learn-sent@en": {
+  "requests": 16,
+  "sha256": "428ebb2eb4f215dc11012b1b160e64c2324634bddd861ff2f91da35bd7b637a1"
+ },
  "senders": {
+  "requests": 12,
+  "sha256": "51bf8ba43289923a87f53551b6b66a4fef69efe66e4b647cef435bb32a765c8b"
+ },
+ "senders@en": {
   "requests": 12,
   "sha256": "51bf8ba43289923a87f53551b6b66a4fef69efe66e4b647cef435bb32a765c8b"
  },
@@ -31,8 +59,16 @@
   "requests": 64,
   "sha256": "195158a276f82be613afe1d06a57e1e60c71a1654a20526e86fbe6e00b0d0440"
  },
+ "thread@en": {
+  "requests": 64,
+  "sha256": "3521bc68790614d531ed8a4d44bf8afbcd9d19eb27de3e30dd869e1d2cc9bdf1"
+ },
  "triage": {
   "requests": 300,
-  "sha256": "5dc9f8bee3ad71984e63f602c7a8d0f4e97a6de1b2226e632139dcc724469a2b"
+  "sha256": "a681316c469fc0c18faca05459ba38644fe33c8e9ee81290d46fa6cf4498a55e"
+ },
+ "triage@en": {
+  "requests": 300,
+  "sha256": "91202d827d21fadfa9b19a4da21894f07cbc490dfd468d51893b83e3bbc0c69f"
  }
 }

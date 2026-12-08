@@ -1,4 +1,4 @@
-// Rules (sender / domain / list -> fixed action, per inbox), their Gmail export, and the action log with undo.
+// Rules (sender / domain / list, or a part of the subject / From line -> fixed action, per inbox), their Gmail export, and the action log with undo.
 import { icon } from "./icons.js";
 import { $, S, api, confirmDialog, el, setStatus, toast, waitJob, withBusy } from "./core.js";
 import { exportGmailFilters } from "./gmail.js";

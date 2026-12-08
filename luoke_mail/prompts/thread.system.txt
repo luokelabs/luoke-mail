@@ -11,5 +11,8 @@
 - state：{{#states}}{{state}}{{#more}} / {{/more}}{{/states}}
 - since：从哪一封开始轮到这一方（填那封的日期，YYYY-MM-DD）；done 时留空
 - what：一句话说要做什么，不超过 25 个字，例如「王总要你周五前给新版预算」「等王总确认 Q3 预算」；done 时留空
+{{#en}}
+The user reads English: write what in English, at most {{what_chars}} characters, also when the mails are in Chinese (the Chinese examples above show what to say, not the language), e.g. "王总 wants the new budget from you by Friday", "Waiting for 王总 to confirm the Q3 budget"; keep names as the mail writes them.
+{{/en}}
 
 只输出 JSON：{"state": "...", "since": "...", "what": "..."}

@@ -582,6 +582,23 @@ class DemoTests(unittest.TestCase):
         self.assertIn("在本地部署大模型：从零到可用的完整指南", titles)
         self.assertEqual(r.app.mem.records(), [])                                          # nothing reached the real memory
 
+    def test_reading_is_asked_in_the_users_language(self):
+        """The reader asks in the language the user reads: with LUOKE_LANG=en, for English."""
+        os.environ["LUOKE_LANG"] = "en"
+        self.addCleanup(os.environ.pop, "LUOKE_LANG", None)
+        r = DigestRig(self)
+        assert wait(r.app, r.app.start_old_scan({"source": "demo", "scope": "archive"}))["status"] == "done"
+        r.app.store.cache_set("demo", "judge:archive", {"on": True})
+        r.app.store.old_judge("demo", {row["message_id"]: "newsletter" for row in r.app.store.old_rows("demo", "archive")
+                                       if row["from_addr"] == "noreply@medium.example"}, "test")
+        key = next(g["key"] for g in r.app.old_view("demo", "archive")["groups"] if g["kind"] == "newsletter")
+        r.app.curator.read_from_clean({"source": "demo", "scope": "archive", "keys": [key]})
+        r.read_all("demo")
+        systems = [b["messages"][0]["content"] for b in r.chat.requests
+                   if b["messages"][0]["content"].startswith("你在替用户读订阅邮件")]
+        self.assertTrue(systems)
+        self.assertTrue(all("用English" in s and "The user reads English" in s for s in systems))
+
 
 def add_pieces(app, n, month, local=0, start=0, score=2):
     """`n` candidates in `month` (YYYY-MM), the first `local` of them about local models."""

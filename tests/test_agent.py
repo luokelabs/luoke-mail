@@ -264,6 +264,24 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(store.get(it["id"])["done_action"], "complete")
         self.assertNotIn("due", self.outbox())
 
+    def test_a_due_card_left_at_keep_still_has_a_button_that_clears_it(self):
+        """Every row at 暂不处理 (as the card starts): 标为完成 counts none and isn't drawn, so the card needs a button of
+        its own that leaves them for a day and takes the card down."""
+        store = self.r.app.store
+        tomorrow = time.strftime("%Y-%m-%d", time.localtime(time.time() + 86400))
+        it = next(i for i in store.items(ME, "pending") if i["subject"] == "合同扫描件")
+        store.db.execute("UPDATE items SET due_date=? WHERE id=?", (tomorrow, it["id"]))
+        store.db.commit()
+        due = self.outbox()["due"][0]
+        s = a2ui.build(due["card"])
+        keep = labelled(s, "暂不处理")
+        self.assertNotIn("count", s.components[keep])                                 # drawn whatever is picked
+        r = self.press(due["card"], "暂不处理")
+        self.assertFalse(r.is_error, r.text)
+        self.assertIn("均暂不处理", r.text)
+        self.assertEqual(store.get(it["id"])["state"], "pending")                     # nothing done to the mail
+        self.assertNotIn("due", self.outbox())                                        # and the card is down
+
     def test_what_opens_today_is_said_and_before_that_its_window(self):
         """A thing that can be done from today is on 快到期 too (「今天起可办理」); before that, the mail's row says its
         window (「11-23 至 12-06」), not only its deadline."""

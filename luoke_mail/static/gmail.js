@@ -24,6 +24,7 @@ export async function exportGmailFilters(rules, { ids = null, includeExported = 
     el("ul", null, ok.map((r) => el("li", null, `${kinds[r.kind]}「${r.value}」→ ${labels[r.action]}`))),
     ok.some((r) => r.action === "spam")
       ? el("p", { class: "hint" }, "Gmail 过滤器不支持移到垃圾邮件，这类规则会改为删除。") : null,
+    ok.some((r) => (S.state.gmail_word_kinds || []).includes(r.kind)) ? el("p", { class: "hint" }, S.state.gmail_word_note) : null,
     skipped.length ? el("p", { class: "hint" }, `另有 ${skipped.length} 条「回复」「加入日程」类规则不会导出。`) : null,
     el("ol", null, STEPS.map((x) => el("li", null, x))),
     el("p", { class: "hint" }, demo ? "示例数据，无需导入。"

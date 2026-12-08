@@ -122,7 +122,7 @@ class HubTests(unittest.TestCase):
         cases = {
             "task_unavailable": (hub.Refused, "螺壳暂时无法处理这项任务"),
             "unsupported": (hub.Refused, "不支持这项功能"),
-            "engine_failed": (hub.Refused, "模型出错"),
+            "engine_failed": (engines.Busy, "模型出错"),                    # the engine, not the request: ask again later
             "needs_user": (engines.MemoryFull, "正在占用内存：LM Studio"),
             "busy": (engines.Busy, "模型正忙"),
             "paused": (engines.Busy, "已暂停后台任务"),
@@ -316,6 +316,85 @@ class AppViaHubTests(unittest.TestCase):
         self.assertFalse(any(it.get("error") for it in r.app.store.unanalyzed(ME)))
         self.assertEqual({q["priority"] for q in h.requests}, {"background"})
         self.assertEqual(len(h.requests), 1)                            # paused: not asked again for every message
+
+    def test_an_engine_that_fails_stops_the_sort_and_the_next_sync_does_it_again(self):
+        """The hub's engine failed or was restarting (engine_failed): the sort stops at the first such answer, only
+        that message shows the error, and the next sync sorts them all -- not every message marked failed at once."""
+        r = Rig(self)
+        down = [True]
+        with FakeHub(lambda t, b, req: {"refuse": "engine_failed", "retry_after": 1} if down[0] else GOOD) as h:
+            via_hub(r.app, h.path)
+            s = r.app.sync_mailbox(ME, new_job())
+            self.assertEqual(len(h.requests), 1)                          # not asked again, and not waited out in place
+            left = r.app.store.unanalyzed(ME)
+            self.assertEqual((s["errors"], s["by_model"], s["waiting"]), (1, 0, len(left) - 1))   # failed or waiting, not both
+            self.assertGreater(len(left), 1)
+            self.assertEqual([bool(it.get("error")) for it in left], [False] * (len(left) - 1) + [True])   # failed: last
+            self.assertEqual(left[-1]["error"], hub.ENGINE_FAILED)
+            down[0] = False
+            engines._later["until"] = 0.0
+            s = r.app.sync_mailbox(ME, new_job())
+        self.assertEqual((s["errors"], s["by_model"]), (0, len(left)))
+        self.assertEqual(r.app.store.unanalyzed(ME), [])
+
+    def test_a_message_the_engine_keeps_failing_on_holds_up_no_other_that_failed(self):
+        """Both messages of the range failed while the engine was down; then it is back, but keeps failing on the
+        newer one. One that failed before fails again without stopping the sort, so the other one is sorted."""
+        r = Rig(self)
+        down = [True]
+
+        def reply(task, body, req):
+            text = json.dumps(body["messages"], ensure_ascii=False)
+            return {"refuse": "engine_failed"} if down[0] or "本周例会改到周四" in text else GOOD
+        with FakeHub(reply) as h:
+            via_hub(r.app, h.path)
+            for _ in range(2):
+                engines._later["until"] = 0.0
+                r.app.sync_mailbox(ME, new_job())
+            self.assertEqual([it["error"] for it in r.app.store.unanalyzed(ME)], [hub.ENGINE_FAILED] * 2)
+            down[0] = False
+            for _ in range(2):                                            # every sync after, not just the first
+                engines._later["until"] = 0.0
+                n = len(h.requests)
+                s = r.app.sync_mailbox(ME, new_job())
+                self.assertEqual(len(h.requests) - n, 2 - _)              # the second time only the failing one is left
+            self.assertEqual((s["errors"], s["waiting"]), (1, 0))
+        self.assertEqual([it["subject"] for it in r.app.store.unanalyzed(ME)], ["本周例会改到周四"])
+        self.assertIsNotNone(next(it for it in r.app.store.items(ME, None) if it["subject"] == "双十一预热")["analyzed_at"])
+
+    def test_an_engine_failure_holds_idle_work_back_a_minute_at_least(self):
+        """主控 says how long to wait (5 s while it quits, 30 s after the engine failed mid-answer): idle work
+        waits no less than the minute it used to after a model error."""
+        for given, want in ((5, 60.0), (None, 60.0), (120, 120.0)):
+            with self.subTest(given=given):
+                with FakeHub(lambda t, b, req, g=given: {"refuse": "engine_failed", "retry_after": g}) as h:
+                    with self.assertRaises(engines.Busy) as cm:
+                        hub.Hub(h.path, "background").chat("triage", [{"role": "user", "content": "x"}], {})
+                self.assertEqual(cm.exception.retry_after, want)
+
+    def test_older_unread_the_engine_failed_on_is_sorted_again_after_the_next_sync(self):
+        """Unread mail from before the range is idle work that skips what failed; when it failed because of the
+        engine, the next sync puts it back, so it is not left unsorted for good."""
+        r = Rig(self)
+        down = [True]
+        with FakeHub(lambda t, b, req: {"refuse": "engine_failed"} if down[0] else GOOD) as h:
+            via_hub(r.app, h.path)
+            r.app.sync_mailbox(ME, new_job())
+            self.assertEqual(r.app.store.cache_get(ME, "older")[0]["total"], 2)
+            for _ in range(2):                                            # each slice: one tried, then it stops
+                engines._later["until"] = 0.0
+                self.assertEqual(r.app._older_next(), ME)
+                self.assertEqual(r.app._older_slice(ME, new_job())["sorted"], 0)
+            older = r.app.store.unanalyzed(ME, older=True)
+            self.assertEqual([it["error"] for it in older], [hub.ENGINE_FAILED] * 2)
+            self.assertIsNone(r.app._older_next())                       # all failed: nothing left as idle work
+            down[0] = False
+            engines._later["until"] = 0.0
+            r.app.sync_mailbox(ME, new_job())
+            self.assertEqual(r.app._older_next(), ME)                    # the engine's failures are put back
+            self.assertEqual(r.app._older_slice(ME, new_job())["sorted"], 2)
+        self.assertEqual(r.app.store.unanalyzed(ME, older=True), [])
+        self.assertEqual(r.app.store.unanalyzed(ME), [])
 
     def test_idle_work_skips_tasks_the_hub_does_not_offer(self):
         r = Rig(self)

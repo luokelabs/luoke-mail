@@ -25,13 +25,26 @@ FILTER_ACTIONS = {
 FILTER_LABELS = {"archive": "跳过收件箱并标为已读", "ignore": "删除", "spam": "删除",
                  "follow_up": "加星标"}
 NOT_EXPORTABLE = {"reply": "需要你亲自回复", "schedule": "需要你确认日程"}
+# a part of the subject / From line: Gmail searches words, not parts of them, so its filter can catch less than the rule
+WORD_KINDS = ("subject", "from")
+WORD_NOTE = ("「主题包含」「发件人包含」做成 Gmail 过滤器后按整个词匹配，不按片段：比如「news」命中不了「newsletter」，"
+             "Gmail 拦下的可能比这里的规则少。")
+
+
+def _phrase(value: str) -> str:
+    """A part of a subject / From line as one Gmail search phrase: in quotes, so words like OR or a leading - are
+    words, not operators. A quote can't be inside one; Gmail doesn't index it anyway, so it becomes a space."""
+    return '"' + " ".join(value.replace('"', " ").split()) + '"'
 
 
 def criteria(rule: dict) -> tuple[str, str]:
     """Gmail search criteria for a rule. `from:example.com` matches the domain and its subdomains,
-    like the local domain rule; `list:` matches the List-Id header."""
+    like the local domain rule; `list:` matches the List-Id header; a part of the subject or of the From line
+    is a phrase in Gmail's subject / from field."""
     if rule["kind"] == "list":
         return "hasTheWord", f"list:({rule['value']})"
+    if rule["kind"] in WORD_KINDS:
+        return rule["kind"], _phrase(rule["value"])
     return "from", rule["value"]
 
 
